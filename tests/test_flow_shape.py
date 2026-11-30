@@ -130,8 +130,9 @@ def test_meituan_burst_uses_text_button():
     fire = _actions(steps, phase="fire", action="burst")
     assert len(fire) == 1
     assert fire[0]["target"] == "buy_button"
-    # 有文本候选时禁止坐标盲点
-    assert fire[0].get("refresh_every", 0) > 0, "预售演出开售前要下拉刷新"
+    # 不做下拉刷新：开售瞬间页面自己会从「已预约」切到「立即购买」，
+    # 刷新只会打断状态、浪费时间（用户确认是无效动作）
+    assert fire[0].get("refresh_every", 0) == 0, "不要下拉刷新"
 
 
 def test_meituan_post_has_attendee_and_pay():

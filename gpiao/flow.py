@@ -848,17 +848,30 @@ def _act_search_submit(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
     """
     keyword = step.get("text") or ctx.recipe.concert.search_keyword
     size = ctx.screen_size()
-    box = Target.from_dict("inline", {"textContains": step.get("box_hint", "搜索明星")})
-    if not box.exists(ctx.device, size):
-        box = Target.from_dict("inline", {"textContains": step.get("fallback_hint", "搜索")})
-    if not box.exists(ctx.device, size):
-        # 退化成任意 EditText（大麦的搜索框 hint 不是「搜索…」）
-        try:
-            if ctx.device.u2(className="android.widget.EditText").count:
-                box = Target.from_dict("inline", {"className": "android.widget.EditText"})
-        except Exception:  # noqa: BLE001
-            pass
-    if not box.click(ctx.device, size):
+
+    # 搜索框常常是**慢加载**出来的（大麦首页是 H5，弱网下要等十几秒）。
+    # 一次找不到就放弃的话，后面的搜索/结果/详情全废 ——
+    # 所以这里轮询等待，并加上 resource-id 兜底。
+    cands = [
+        Target.from_dict("inline", {"textContains": step.get("box_hint", "搜索明星")}),
+        Target.from_dict("inline", {"resourceId": "cn.damai:id/header_search_v2_input"}),
+        Target.from_dict("inline", {"textContains": step.get("fallback_hint", "搜索")}),
+        Target.from_dict("inline", {"className": "android.widget.EditText"}),
+    ]
+    deadline = time.monotonic() + float(step.get("timeout", 20))
+    box = None
+    while time.monotonic() < deadline:
+        for cand in cands:
+            try:
+                if cand.exists(ctx.device, size):
+                    box = cand
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if box is not None:
+            break
+        time.sleep(0.5)
+    if box is None or not box.click(ctx.device, size):
         _log_step(ctx, "未找到搜索输入框")
         return StepResult("search_submit", False, keyword)
     time.sleep(1.2)

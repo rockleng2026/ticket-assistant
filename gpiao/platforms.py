@@ -198,8 +198,8 @@ def _meituan_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, A
                 "window": 8.0,
                 "interval_ms": 120,
                 "check_every_ms": 150,
-                # 预售演出开售前没有购买按钮，要下拉刷新才会出现
-                "refresh_every": 6,
+                # ★ 不做下拉刷新：开售瞬间页面自己会从「已预约」切到「立即购买」，
+                #   刷新只会打断状态、浪费时间（实测无效动作）
                 "blockers": ["我已阅读并同意", "知道了"],
             },
             # 抢到后（热路径）
