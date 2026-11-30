@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 
 from dataclasses import dataclass, field
@@ -349,7 +350,124 @@ def _act_select_quantity(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
 
 
 
+def _act_blind_burst(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """按键精灵模式：只按标定坐标打点，热路径上**一次 UI 查询都不做**。
+
+    两个原因：
+      1. 到点那一瞬间，每次 uiautomator 查询都是 30~250ms 的纯浪费；
+      2. 大麦开抢后的「确定」是 canvas 绘制的，a11y 树里压根没有这个
+         文本节点，文本查询必然一次都点不到。
+
+    只在「确认还没跳转」时才会去查一次 order_ready，避免点过头
+    （订单页的「提交订单」和 sku 页的「确定」位置几乎重合）。
+    """
+    name = step["target"]
+    t = ctx.target(name)
+    size = ctx.screen_size()
+    times = int(step.get("times", 8))
+    interval = float(step.get("interval_ms", 110)) / 1000.0
+    until_name = step.get("until")
+    until_target = ctx.target(until_name) if until_name and ctx.has_target(until_name) else None
+    check_every = int(step.get("check_every", 2))
+    check_first = bool(step.get("check_first", True))
+
+    pts = t.coord_points(size)
+    if not pts:
+        _log_step(ctx, f"blind_burst {name}: 没有坐标候选，跳过")
+        return StepResult("blind_burst", False, "no coord")
+
+    if until_target is not None and check_first and until_target.exists(ctx.device, size):
+        _log_step(ctx, f"blind_burst {name}: 已经跳转（{until_name}），不再盲点")
+        return StepResult("blind_burst", True, "already")
+
+    x, y = pts[0]
+    clicks = 0
+    hit = False
+    for i in range(times):
+        ctx.device.tap(x, y)
+        clicks += 1
+        if until_target is not None and ((i + 1) % max(1, check_every) == 0):
+            if until_target.exists(ctx.device, size):
+                hit = True
+                break
+        time.sleep(interval)
+
+    if until_target is not None:
+        hit = hit or until_target.exists(ctx.device, size)
+    _log_step(ctx, f"blind_burst {name}: 盲点 {clicks} 次 @({x},{y}), 命中跳转={hit}")
+    _safe_event(ctx, "blind_burst", target=name, clicks=clicks, transitioned=hit)
+    return StepResult("blind_burst", hit or clicks > 0, f"{clicks} clicks")
+
+
+def _act_device_timer(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """把「到点连点」下发到**手机端**，由手机自己计时触发。
+
+    PC 端每次点击都要走一次 adb 往返（~70ms），还要承担 USB 抖动、
+    进程被杀、工具超时等风险；而开抢窗口只有几秒。下发一次之后，
+    PC 端可以完全退出链路 —— 这是「抢票脚本」能做到的最强形态。
+    """
+    name = step["target"]
+    t = ctx.target(name)
+    size = ctx.screen_size()
+    pts = t.coord_points(size)
+    if not pts:
+        _log_step(ctx, f"device_timer {name}: 没有坐标候选，无法下发")
+        return StepResult("device_timer", False, "no coord")
+
+    delay = step.get("delay")
+    if delay is None:
+        at = step.get("at") or ctx.recipe.sale.at
+        if not at:
+            _log_step(ctx, "device_timer: 没有指定 delay/at")
+            return StepResult("device_timer", False, "no target time")
+        import datetime as _dt
+
+        if isinstance(at, _dt.datetime):
+            target_epoch = at.timestamp()
+        else:
+            # 容忍 '2026-11-30 11:00:00+08:00' 这类带时区后缀的写法
+            parsed = _dt.datetime.strptime(str(at)[:19], "%Y-%m-%d %H:%M:%S")
+            target_epoch = parsed.timestamp()
+        delay = target_epoch - time.time()
+
+    # 传给设备的是**绝对 epoch 毫秒**：手机用自己的时钟对齐，
+    # adb 推送耗时与 USB 抖动都不会侵蚀精度
+    target_epoch_ms = int((time.time() + float(delay)) * 1000)
+    taps = int(step.get("taps", 10))
+    interval = float(step.get("interval_ms", 110))
+    method = step.get("method", "input")
+    x, y = pts[0]
+
+    ok = ctx.device.deploy_device_timer(
+        target_epoch_ms=target_epoch_ms, x=x, y=y, taps=taps,
+        interval=interval / 1000.0, method=method,
+    )
+    _log_step(
+        ctx,
+        f"device_timer {name}: 已下发到设备端, {float(delay):.2f}s 后触发, "
+        f"连点 {taps} 次 @({x},{y}), 通道={method}",
+    )
+    _safe_event(ctx, "device_timer", target=name, delay=round(float(delay), 3),
+                taps=taps, method=method, armed=ok)
+    return StepResult("device_timer", ok, "armed" if ok else "failed")
+
+
+def _act_stop_device_timer(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """停掉设备端还在跑的定时器（防止它继续点到订单页上）。"""
+    try:
+        subprocess.run(
+            ["adb", "-s", ctx.device.serial, "shell",
+             "pkill -f gpiao-timer.sh"],
+            capture_output=True, timeout=10, check=False,
+        )
+        _log_step(ctx, "已停掉设备端定时器")
+        return StepResult("stop_device_timer", True, "stopped")
+    except Exception as exc:  # noqa: BLE001
+        return StepResult("stop_device_timer", False, str(exc))
+
+
 def _act_burst(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+
     """核心动作：连点目标，直到出现「成功标志」控件或超出时间窗。
 
     mode:
@@ -373,7 +491,11 @@ def _act_burst(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
     size = ctx.screen_size()
 
     blockers = [Target.from_dict("inline", {"text": b}) for b in step.get("blockers", [])]
+    # 绝不点掉的文案：大麦的「继续尝试」点了会退回详情页，
+    # 等于丢掉排队位置重新开始 —— 必须留在原地继续点「确定」。
+    never_tap = set(step.get("never_tap", []))
     blocker_expand = step.get("blocker_expand", [90, 130, 60, 180])
+
 
     deadline = time.monotonic() + window
     clicks = 0
@@ -393,6 +515,14 @@ def _act_burst(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
             # 弹层挡路：先清弹层，清完继续点
             for blk in blockers:
                 if blk.exists(ctx.device, size):
+                    blk_text = (blk.candidates[0].raw.get("text") if blk.candidates else "") or ""
+                    if blk_text in never_tap:
+                        _log_step(
+                            ctx,
+                            f"检测到「{blk_text}」，按策略**不点**"
+                            f"（点了会退回详情页、丢掉排队位置），留在原地继续点",
+                        )
+                        continue
                     _log_step(ctx, "检测到遮挡弹层，先清除")
                     _expand_dialog(ctx, blk, size, blocker_expand)
                     blk.click(ctx.device, size)
@@ -1240,24 +1370,43 @@ def _act_check_reservation(ctx: FlowContext, step: Dict[str, Any]) -> StepResult
         _log_step(ctx, "预约核对: 页面没有「去设置」（可能还没开售/不可预约），跳过")
         return StepResult("check_reservation", True, "no-entry")
     entry.click(ctx.device, size)
-    time.sleep(3.5)
+    time.sleep(2.0)
 
-    try:
-        import re as _re
+    import re as _re
 
-        xml = ctx.device.u2.dump_hierarchy()
-        texts = _re.findall(r'text="([^"]*)"', xml)
-    except Exception:  # noqa: BLE001
-        texts = []
-
-    tier_line = next((t for t in texts if t.startswith("票档")), "")
-    qty_line = next((t for t in texts if t.startswith("票张数")), "")
-    people = [t for t in texts if t.startswith("观演人")]
-    session_line = next((t for t in texts if "周" in t and ":" in t), "")
+    # 「去设置」是 H5 页，要走网络 + WebView 首帧，固定等 3.5s 不够
+    # （实测设备网速 0.85KB/s 时会读成空）—— 改成轮询直到内容出现
+    deadline = time.monotonic() + float(step.get("timeout", 15.0))
+    texts: List[str] = []
+    tier_line = qty_line = session_line = ""
+    people: List[str] = []
+    while True:
+        try:
+            xml = ctx.device.u2.dump_hierarchy()
+            texts = _re.findall(r'text="([^"]*)"', xml)
+        except Exception:  # noqa: BLE001
+            texts = []
+        tier_line = next((t for t in texts if t.startswith("票档")), "")
+        qty_line = next((t for t in texts if t.startswith("票张数")), "")
+        people = [t for t in texts if t.startswith("观演人")]
+        session_line = next((t for t in texts if "周" in t and ":" in t), "")
+        if (tier_line or qty_line or people) or time.monotonic() > deadline:
+            break
+        time.sleep(0.8)
 
     _log_step(ctx, f"预约核对: {session_line} | {tier_line} | {qty_line} | {'、'.join(people)}")
 
     ok = True
+    want_session = step.get("session")
+    if want_session:
+        # 场次核对放在这里：大麦详情页/票价页的场次日期是 canvas 画的（查不到），
+        # 但「去设置」这个 H5 页有可读文本
+        norm_s = str(want_session).replace("年", "-").replace("月", "-").replace("日", "").replace(".", "-")
+        norm_got = session_line.replace("年", "-").replace("月", "-").replace("日", "").replace(".", "-")
+        key = norm_s[:10]
+        if key not in norm_got:
+            _log_step(ctx, f"预约核对: 场次不符！期望 {want_session}，实际「{session_line}」")
+            ok = False
     if want_tier:
         if not tier_line:
             # 本场次没有票档预约（已在售的演出只有观演人预选）——跳过而不是报错
@@ -1347,6 +1496,9 @@ ACTIONS = {
     "select_quantity": _act_select_quantity,
     "loop": _act_loop,
     "burst": _act_burst,
+    "blind_burst": _act_blind_burst,
+    "device_timer": _act_device_timer,
+    "stop_device_timer": _act_stop_device_timer,
     "check_reservation": _act_check_reservation,
     "verify_price": _act_verify_price,
     "dismiss": _act_dismiss,
@@ -1409,6 +1561,11 @@ def run_steps(ctx: FlowContext, steps: List[Dict[str, Any]], phase: Optional[str
 
 def run_fire(ctx: FlowContext, plan: TriggerPlan) -> bool:
     """等待到点，然后执行 phase=fire 的步骤。"""
+    # 「临战准备」：开抢前几秒做最后准备（保活、刷新库存、下发定时器）
+    prep_steps = [s for s in ctx.recipe.steps if s.get("phase") == "prep"]
+    if prep_steps:
+        _log_step(ctx, f"临战准备（{len(prep_steps)} 步）")
+        run_steps(ctx, prep_steps, phase="prep")
     fire_steps = [s for s in ctx.recipe.steps if s.get("phase") == "fire"]
     if not fire_steps:
         log.warning("配方中没有 phase=fire 的步骤，无事可做")

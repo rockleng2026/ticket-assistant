@@ -11,7 +11,7 @@ from typing import Any, Dict
 from .config import CST, Recipe
 
 
-def _meituan_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
+def _meituan_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any]:
     return {
         "name": task_name,
         "platform": "meituan",
@@ -258,7 +258,7 @@ def _meituan_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
     }
 
 
-def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
+def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any]:
     """大麦模板。
 
     大麦的「预约」机制是抢票的关键：
@@ -294,6 +294,8 @@ def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
             "burst_seconds": 8.0,
             "tap_interval_ms": 120,
             "timezone": "+08:00",
+            # 「临战准备」提前量：开抢前 8 秒做最后准备
+            "prep_lead_seconds": 8.0,
         },
         "device": {"connect": None, "serial": None, "auto_prepare": True},
         "stop_before_payment": True,
@@ -309,11 +311,28 @@ def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
                 ]
             },
             # 搜索结果里的演出名（可用 result_match 更精确）
+            # 同名巡演会有多个城市，搜索结果按「在售优先」排，
+            # 目标城市必须排在候选最前，否则会点进别的场次
             "result_show": {
-                "candidates": [
+                "candidates": (
+                    [{"textContains": f"{city}·{keyword}"}] if city else []
+                )
+                + [
                     {"textContains": keyword},
                     {"textContains": "巡回演唱会"},
                 ]
+            },
+            # 演出身份：详情页标题形如「深圳·2026-2027周传雄…巡回演唱会-深圳站」
+            "show_identity": {
+                "candidates": (
+                    [
+                        {"textContains": f"{city}·{keyword}"},
+                        {"textContains": f"{city}·"},
+                        {"textContains": f"{city}站"},
+                    ]
+                    if city
+                    else []
+                )
             },
             # 详情页标志（用来确认真的进到了演出详情页）
             "detail_ready": {
@@ -388,6 +407,9 @@ def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
             },
             # 选票档页右下角的「确定」（canvas 绘制，没有文本）
             "sku_confirm": {
+                # 大麦开抢后的「确定」是 canvas 绘制的，a11y 树里查不到这个文本，
+                # 只能靠标定坐标盲点 —— 所以这里显式声明允许坐标兜底
+                "blind_ok": True,
                 "candidates": [
                     {"text": "确定"},
                     {"bottomRightButton": True},
@@ -459,13 +481,21 @@ def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
             # 确认真的进到了详情页（否则「底部宽按钮」会误匹配到别的横幅）
             {"action": "wait", "phase": "pre", "target": "detail_ready", "timeout": 20},
             # 核对场次（多场次的演出必须确认是用户要的那场）
-            {"action": "wait", "phase": "pre", "target": "session_marker", "timeout": 20},
+            {
+                "action": "require",
+                "phase": "pre",
+                "target": "show_identity",
+                "expect": "present",
+                "fatal": True,
+                "message": "不是目标场次（城市/站点不符），已中止上膛",
+            },
+            {"action": "wait", "phase": "pre", "target": "session_marker", "timeout": 8},
             {
                 "action": "require",
                 "phase": "pre",
                 "target": "session_marker",
                 "expect": "present",
-                "message": "当前场次不是任务指定的场次，请在 App 里切到正确的场次",
+                "message": "页面上没找到场次标识（canvas 绘制），以「去设置」里的场次为准",
             },
             # 核对大麦的「预约」信息（观演人/票档/票张数）
             {
@@ -491,26 +521,52 @@ def _damai_recipe(task_name: str, keyword: str) -> Dict[str, Any]:
                 "message": "大麦未登录，请先在 App 内登录",
             },
             {"action": "dump", "phase": "pre", "prefix": "armed"},
-            # 到点：在票价页面上直接点「确定 / 立即购买」
-            #   票档、数量、观演人此时已被大麦的预约机制自动套好，不用再操作
-            # 到点：在票价页面上直接点「确定 / 立即购买」
-            #   票档、数量、观演人此时已被大麦的预约机制自动套好，不用再操作
-            # 到点：在票价页面上直接点「确定 / 立即购买」
-            #   票档、数量、观演人此时已被大麦的预约机制自动套好，不用再操作
+            # ============ 临战准备（开抢前 8 秒）============
+            # 1) 保活：屏幕常亮 + App 在前台（息屏/后台会让 App 冻结网络与定时器，
+            #    大麦的「开抢后自动勾选」就靠 App 自己的定时器）
+            {"action": "wake", "phase": "prep"},
+            # 2) 把「到点连点」下发到**手机端**：手机自己算准开抢时刻自己连点。
+            #    实测首次落点 +12ms，而 PC 端点一次要 ~57ms 往返 + ~30ms input 启动。
+            #    下发之后 PC 端可以完全退出链路，USB 抖动/进程被杀都不影响这一轮。
+            {
+                "action": "device_timer",
+                "phase": "prep",
+                "target": "sku_confirm",
+                "taps": 8,
+                "interval_ms": 140,
+                "method": "input",
+            },
+            {"action": "dump", "phase": "prep", "prefix": "armed-late"},
+            # ============ 到点触发 ============
+            # 到点：在票价页面上盲点「确定」（票档、数量、观演人此时已被大麦的
+            #   预约机制自动套好，不用再操作）。
+            #   这里只做「补刀」：先确认没跳转，避免点到订单页的「提交订单」。
+            {
+                "action": "blind_burst",
+                "phase": "fire",
+                "target": "sku_confirm",
+                "times": 4,
+                "interval_ms": 200,
+                "until": "order_ready",
+                "check_first": True,
+                "check_every": 2,
+            },
+            # 大麦限流弹窗：「继续尝试」**不能点**（点了退回详情页 = 丢掉排队位置）
             {
                 "action": "burst",
                 "phase": "fire",
-                "target": "sku_confirm_text",
+                "target": "sku_confirm",
                 "until": "order_ready",
                 "mode": "auto",
-                "window": 10.0,
-                "interval_ms": 120,
+                "window": 3.0,
+                "interval_ms": 150,
                 "check_every_ms": 150,
-                # 预售演出开售前没有购买按钮，要下拉刷新才会出现
-                "refresh_every": 6,
-                # 大麦限流弹窗
-                "blockers": ["我已阅读并同意", "知道了", "继续尝试"],
+                "blockers": ["我已阅读并同意", "知道了"],
+                "never_tap": ["继续尝试"],
+                "optional": True,
             },
+            # 先停掉设备端还在跑的定时器，别让它继续点到订单页上
+            {"action": "stop_device_timer", "phase": "post"},
             # 大麦的订单页也要逐个勾选实名观演人（CheckBox 节点，带 checked 属性）
             {
                 "action": "select_attendees",
@@ -546,8 +602,8 @@ PLATFORMS = {
 }
 
 
-def build_recipe(platform: str, task_name: str, keyword: str) -> Recipe:
+def build_recipe(platform: str, task_name: str, keyword: str, city: str = "") -> Recipe:
     fn = PLATFORMS.get(platform)
     if fn is None:
         raise ValueError(f"暂不支持的平台: {platform}（可用: {', '.join(PLATFORMS)}）")
-    return Recipe.from_dict(fn(task_name, keyword))
+    return Recipe.from_dict(fn(task_name, keyword, city))

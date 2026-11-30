@@ -106,6 +106,9 @@ class SaleConfig:
     timezone: dt.tzinfo = CST
     wait_timeout: float = 900.0
     preflight_seconds: float = 300.0
+    # 「临战准备」提前量：开抢前 N 秒跑 phase=prep 的步骤
+    # （保活、刷新库存快照、把到点连点脚本下发到手机端）
+    prep_lead_seconds: float = 0.0
 
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "SaleConfig":
@@ -128,6 +131,7 @@ class SaleConfig:
             timezone=tz,
             wait_timeout=float(raw.get("wait_timeout", 900)),
             preflight_seconds=float(raw.get("preflight_seconds", 300)),
+            prep_lead_seconds=float(raw.get("prep_lead_seconds", 0.0)),
         )
 
     def describe(self) -> str:
@@ -282,6 +286,7 @@ class Recipe:
                 "timezone": str(self.sale.timezone),
                 "wait_timeout": self.sale.wait_timeout,
                 "preflight_seconds": self.sale.preflight_seconds,
+                "prep_lead_seconds": self.sale.prep_lead_seconds,
             },
             "device": dataclasses.asdict(self.device),
             "selectors": self.selectors,

@@ -51,6 +51,7 @@ class TriggerPlan:
     target_epoch: float
     fire_epoch: float
     lead_seconds: float
+    prep_epoch: Optional[float] = None
 
     @property
     def target_text(self) -> str:
@@ -64,12 +65,17 @@ class TriggerPlan:
         return f"开售 {self.target_text} / 提前 {self.lead_seconds:.2f}s 于 {self.fire_text} 触发"
 
 
-def build_plan(target: dt.datetime, lead_seconds: float = 1.2) -> TriggerPlan:
+def build_plan(target: dt.datetime, lead_seconds: float = 1.2,
+                prep_lead_seconds: float = 0.0) -> TriggerPlan:
     target_epoch = target.timestamp()
+    prep_epoch = None
+    if prep_lead_seconds and prep_lead_seconds > 0:
+        prep_epoch = target_epoch - lead_seconds - prep_lead_seconds
     return TriggerPlan(
         target_epoch=target_epoch,
         fire_epoch=target_epoch - lead_seconds,
         lead_seconds=lead_seconds,
+        prep_epoch=prep_epoch,
     )
 
 
@@ -82,7 +88,10 @@ def count_down(plan: TriggerPlan, log: Optional[Callable[[str], None]] = None,
     """
     if log is None:
         log = lambda msg: None  # noqa: E731
-    fire_mono = time.monotonic() + (plan.fire_epoch - time.time())
+    # 有「临战准备」阶段时，倒计时只等到 prep_epoch，
+    # 剩下的时间留给 prep 步骤和 fire_now 的精唤醒
+    stop_epoch = plan.prep_epoch if plan.prep_epoch else plan.fire_epoch
+    fire_mono = time.monotonic() + (stop_epoch - time.time())
     last_tick = float("inf")
     while True:
         remaining = fire_mono - time.monotonic()

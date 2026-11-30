@@ -218,7 +218,7 @@ def cmd_task(args) -> int:
 
         # 按平台模板生成配方，并把任务参数同步进去
         # （价格优先级要同时写进 loop 里的 select_tier.priority）
-        recipe = build_recipe(platform, name, keyword)
+        recipe = build_recipe(platform, name, keyword, args.city or "")
         taskmod.apply_params_to_recipe(recipe, task)
         rpath = taskmod.recipe_path(root, task_id)
         save_recipe(recipe, rpath)
@@ -626,7 +626,8 @@ def cmd_run(args) -> int:
     run_steps(ctx, recipe.steps, phase="pre")
     device.screenshot("armed")
 
-    plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds)
+    plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds,
+                             recipe.sale.prep_lead_seconds)
     print(f"\n▶ {plan.describe()}")
     print(f"  当前时间 {clock.now().strftime('%Y-%m-%d %H:%M:%S')} (北京时间)")
 
@@ -659,7 +660,8 @@ def cmd_fire(args) -> int:
     device = _connect(recipe, args)
     device.recorder = recorder
     ctx = build_context(device, recipe)
-    plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds) if recipe.sale.at else None
+    plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds,
+                             recipe.sale.prep_lead_seconds) if recipe.sale.at else None
     from .flow import run_fire
 
     if plan is None:

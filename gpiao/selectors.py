@@ -412,10 +412,13 @@ class Target:
     required: bool = True
     timeout: float = 10.0
     optional_texts: List[str] = field(default_factory=list)
+    blind_ok: bool = False
 
     @classmethod
     def from_dict(cls, name: str, raw: Any) -> "Target":
+        blind_ok = False
         if isinstance(raw, dict):
+            blind_ok = bool(raw.get("blind_ok", False))
             if "candidates" in raw:
                 items = raw["candidates"]
                 timeout = float(raw.get("timeout", 10))
@@ -455,6 +458,7 @@ class Target:
             required=required,
             timeout=timeout,
             optional_texts=aliases,
+            blind_ok=blind_ok,
         )
 
     def describe(self) -> str:
@@ -676,6 +680,45 @@ class Target:
 
     def coord_candidates(self) -> List[Candidate]:
         return [c for c in self.candidates if c.is_coord]
+
+    def click_blind(self, device, screen_size=None) -> bool:
+        """先按文本点；文本找不到就**按标定坐标盲点**（仅 blind_ok 的目标）。
+
+        为什么需要它：大麦很多关键按钮（开抢后的「确定」）是 canvas 画的，
+        a11y 树里根本没有这个文本节点 —— 只按文本找会一次都点不到。
+        但反过来，如果按钮开抢前是「已预约」，盲点又会误触「取消预约」。
+
+        所以两件事必须分开：
+          * 识别（判断当前是购买态还是预约态）-> 走文本
+          * 落点（点击）-> 走标定坐标
+        blind_ok 就是显式声明「这个目标的落点坐标可信」。
+        """
+        screen_size = screen_size or device.screen().size
+        m = self.find(device, screen_size, allow_coord=False)
+        if m is not None:
+            return self.click_match(m, device, screen_size)
+        if not self.blind_ok:
+            return False
+        for cand in self.candidates:
+            if not cand.is_coord:
+                continue
+            pt = cand.coord(screen_size)
+            if not pt:
+                continue
+            _tap(device, *pt)
+            return True
+        return False
+
+    def coord_points(self, screen_size) -> List[Tuple[int, int]]:
+        """所有可用的坐标兜底点（按候选顺序）。"""
+        pts: List[Tuple[int, int]] = []
+        for cand in self.candidates:
+            if not cand.is_coord:
+                continue
+            pt = cand.coord(screen_size)
+            if pt:
+                pts.append(pt)
+        return pts
 
 
 def build_targets(selectors: Dict[str, Any]) -> Dict[str, Target]:

@@ -8,11 +8,13 @@
 """
 
 from __future__ import annotations
-
 import logging
+import os
 import re
 import subprocess
+import tempfile
 import time
+
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
@@ -381,6 +383,163 @@ class Device:
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration: float = 0.3) -> None:
         self._d.swipe(x1, y1, x2, y2, duration)
+
+    # ------------------------------------------------------------------
+    # 设备端执行：把「到点连点」下沉到手机自己算时间
+    # ------------------------------------------------------------------
+
+    def touch_event_device(self) -> Optional[str]:
+        """找出触摸屏的 evdev 设备（/dev/input/eventN）。
+
+        `getevent -pl` 会列出每个输入设备及其能力，触摸屏是带
+        ABS_MT_POSITION_X 的那个。找到它就能用 sendevent 直接写触控
+        事件，绕过 `input tap` 的 JVM 启动开销。
+        """
+        try:
+            out = subprocess.run(
+                ["adb", "-s", self.serial, "shell", "getevent", "-pl"],
+                capture_output=True,
+                timeout=15,
+                check=False,
+                text=True,
+                errors="ignore",
+            ).stdout
+        except Exception:  # noqa: BLE001
+            return None
+
+        dev = None
+        for line in out.splitlines():
+            m = re.search(r"add device \d+:\s*(\S+)", line)
+            if m:
+                dev = m.group(1)
+                continue
+            if "ABS_MT_POSITION_X" in line and dev:
+                return dev
+        return None
+
+    def sendevent_tap(self, x: int, y: int, dev: Optional[str] = None,
+                      hold: float = 0.03, slot: int = 0) -> bool:
+        """用 evdev 直接写一次点击（比 `input tap` 快一个数量级）。
+
+        触摸序列（MT protocol B）：
+            EV_ABS ABS_MT_POSITION_X  (3 53)
+            EV_ABS ABS_MT_POSITION_Y  (3 54)
+            EV_SYN SYN_REPORT         (0 0 0)
+            EV_KEY BTN_TOUCH down     (1 330 1)
+            EV_KEY BTN_TOUCH up       (1 330 0)
+        """
+        if dev is None:
+            dev = self.touch_event_device()
+        if not dev:
+            return False
+        cmds = [
+            f"sendevent {dev} 3 53 {int(x)}",
+            f"sendevent {dev} 3 54 {int(y)}",
+            f"sendevent {dev} 0 0 0",
+            f"sendevent {dev} 1 330 1",
+            f"sleep {hold}",
+            f"sendevent {dev} 1 330 0",
+            f"sendevent {dev} 0 0 0",
+        ]
+        script = "; ".join(cmds)
+        try:
+            r = subprocess.run(
+                ["adb", "-s", self.serial, "shell", script],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            return r.returncode == 0
+        except Exception:  # noqa: BLE001
+            return False
+
+    def deploy_device_timer(
+        self,
+        target_epoch_ms: int,
+        x: int,
+        y: int,
+        taps: int = 8,
+        interval: float = 0.12,
+        method: str = "input",
+        script_path: str = "/data/local/tmp/gpiao-timer.sh",
+        log_path: str = "/data/local/tmp/gpiao-timer.log",
+    ) -> bool:
+        """把「睡到点 → 连点」脚本下发到设备端，由**手机自己**计时触发。
+
+        为什么必须这么做：PC 端每次点击都要走一次 adb 往返（~70ms），
+        还要承担 USB 抖动、进程被杀、工具超时等风险。而开抢窗口只有
+        几秒 —— 一旦 PC 侧出任何岔子，这一轮就废了。
+
+        下发一次之后，PC 端可以完全退出链路，手机到点自己连点。
+        """
+        dev = self.touch_event_device() if method == "sendevent" else None
+        if method == "sendevent" and not dev:
+            method = "input"
+        if method == "sendevent" and dev:
+            # 非 root 机器上 shell 写 /dev/input 会被 SELinux 挡住
+            writable = subprocess.run(
+                ["adb", "-s", self.serial, "shell", f"test -w {dev} && echo yes || echo no"],
+                capture_output=True, text=True, timeout=10, check=False,
+            ).stdout.strip()
+            if "yes" not in writable:
+                method = "input"
+
+        # 目标时刻用**设备自己的时钟**来对齐：PC 端把 epoch 毫秒传下去，
+        # 手机在脚本里算差值再睡 —— 这样 adb 推送耗时、USB 抖动都不会
+        # 影响落点精度（设备端 date 有毫秒精度）。
+        lines = [
+            "#!/system/bin/sh",
+            f"T={int(target_epoch_ms)}",
+            "N=$(date +%s%3N)",
+            "D=$((T-N))",
+            "if [ $D -gt 0 ]; then",
+            "  SEC=$((D/1000)); MS=$((D%1000))",
+            "  sleep $SEC.$MS",
+            "fi",
+        ]
+        for _ in range(max(1, int(taps))):
+            lines.append(f'echo "$(date +%s%3N) tap" >> {log_path}')
+            if method == "sendevent" and dev:
+                lines += [
+                    f"sendevent {dev} 3 53 {int(x)}",
+                    f"sendevent {dev} 3 54 {int(y)}",
+                    f"sendevent {dev} 0 0 0",
+                    f"sendevent {dev} 1 330 1",
+                    "sleep 0.03",
+                    f"sendevent {dev} 1 330 0",
+                    f"sendevent {dev} 0 0 0",
+                    f"sleep {interval:.3f}",
+                ]
+            else:
+                lines += [
+                    f"input tap {int(x)} {int(y)}",
+                    f"sleep {interval:.3f}",
+                ]
+        script = "\n".join(lines) + "\n"
+
+        try:
+            with open(os.path.join(tempfile.gettempdir(), "gpiao-timer.sh"), "w",
+                      encoding="utf-8", newline="\n") as f:
+                f.write(script)
+            subprocess.run(
+                ["adb", "-s", self.serial, "push",
+                 os.path.join(tempfile.gettempdir(), "gpiao-timer.sh"), script_path],
+                capture_output=True, timeout=20, check=False,
+            )
+            subprocess.run(
+                ["adb", "-s", self.serial, "shell", f"chmod 755 {script_path}"],
+                capture_output=True, timeout=10, check=False,
+            )
+            subprocess.run(
+                ["adb", "-s", self.serial, "shell",
+                 f"nohup {script_path} >/data/local/tmp/gpiao-timer.log 2>&1 &"],
+                capture_output=True, timeout=10, check=False,
+            )
+            self._timer_method = method
+            self._timer_dev = dev
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def type_text(self, text: str) -> None:
         self._d.send_keys(text)

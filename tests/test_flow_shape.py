@@ -37,12 +37,52 @@ def test_damai_arms_on_sku_panel():
 
 
 def test_damai_fire_targets_sku_confirm():
-    """到点时点的是票价页面上的「确定/立即购买」，不是详情页的按钮。"""
+    """到点时点的是票价页面上的「确定/立即购买」，不是详情页的按钮。
+
+    2026-11-30 实战教训：大麦开抢后的「确定」是 **canvas 绘制**的，
+    a11y 树里根本没有这个文本节点 —— 纯文本查找一次都点不到（burst 点 0 次）。
+    所以到点必须走「盲点坐标 + 设备端定时」。
+    """
     steps = _steps("damai")
-    fire = _actions(steps, phase="fire", action="burst")
-    assert len(fire) == 1, "fire 阶段只应有一个 burst（重复会浪费开票窗口）"
-    assert fire[0]["target"] == "sku_confirm_text"
+    fire = _actions(steps, phase="fire", action="blind_burst")
+    assert len(fire) == 1, "fire 阶段应该有一个 blind_burst（零 UI 查询盲点）"
+    assert fire[0]["target"] == "sku_confirm"
     assert fire[0]["until"] == "order_ready"
+    assert fire[0].get("check_first") is True, "盲点前先确认没跳转，避免点到订单页的「提交订单」"
+
+
+def test_damai_arms_device_timer_before_fire():
+    """开抢前必须把「到点连点」下发到手机端（PC 端点一次要 ~57ms 往返）。"""
+    steps = _steps("damai")
+    timer = _actions(steps, phase="prep", action="device_timer")
+    assert len(timer) == 1, "prep 阶段必须下发一次设备端定时器"
+    assert timer[0]["target"] == "sku_confirm"
+    # 定时器必须先于 fire 阶段存在
+    phases = [s.get("phase") for s in steps]
+    assert phases.index("prep") < len(phases) - 1 - phases[::-1].index("fire")
+
+
+def test_damai_never_taps_continue_retry():
+    """「继续尝试」点了会退回详情页 = 丢掉排队位置，绝不能点。
+
+    在 fire 阶段（还在票价页/订单页）必须进 never_tap；
+    post 阶段的 submit 是另一回事：那里点「继续尝试」是重试提交。
+    """
+    steps = _steps("damai")
+    fire_bursts = _actions(steps, phase="fire", action="burst")
+    assert fire_bursts
+    for s in fire_bursts:
+        never = set(s.get("never_tap", []))
+        for b in s.get("blockers", []):
+            if b == "继续尝试":
+                assert b in never, "fire 阶段的「继续尝试」必须放进 never_tap"
+
+
+def test_damai_post_stops_device_timer():
+    """post 阶段要先停掉设备端定时器，别让它继续点到订单页上。"""
+    steps = _steps("damai")
+    acts = [s.get("action") for s in steps if s.get("phase") == "post"]
+    assert acts and acts[0] == "stop_device_timer"
 
 
 def test_damai_submit_has_blocker_and_bounded_retry():
