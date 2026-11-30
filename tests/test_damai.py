@@ -42,13 +42,18 @@ def test_damai_has_no_reservation_check_step():
     assert ("wait", "session_marker") not in waits
 
 
-def test_damai_fire_selects_tier_and_quantity_idempotently():
-    """fire 阶段要幂等地选档+选数量（预约已选就跳过，已开售未选才选）。"""
+def test_damai_fire_does_not_select_tier_or_quantity():
+    """fire 阶段**不要**选档、也不要选数量。
+
+    真正预售开抢时，大麦的「去设置」预约会把场次/票档/数量全部自动套好
+    （票价页上直接是选中态 + 价格 + 张数），脚本只需要点右下角「确定」。
+    自己点档位反而会**改掉预约里配好的票档**（弹出「预约修改成功啦」）。
+    """
     r = build_recipe("damai", "测试", "潘玮柏")
     fire = [s for s in r.steps if s.get("phase") == "fire"]
     acts = [s.get("action") for s in fire]
-    assert "select_tier_grid" in acts
-    assert "select_quantity" in acts
+    assert "select_tier_grid" not in acts
+    assert "select_quantity" not in acts
 
 
 def test_result_match_syncs_into_selectors():

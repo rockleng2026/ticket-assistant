@@ -626,21 +626,14 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                     {"text": "确认并知晓", "timeout": 4, "settle": 1.0, "optional": True},
                 ],
             },
-            # 选票档 —— **幂等**：先读底部金额，已经被预约勾选好的直接跳过；
-            # 只有「已开售但没勾选」的演出才会真去点（测试用）
-            {
-                "action": "select_tier_grid",
-                "phase": "fire",
-                "priority": ["¥380"],
-                "optional": True,
-            },
-            # 选数量 —— 同样幂等：先读「N张」，够数就不点「+」
-            {
-                "action": "select_quantity",
-                "phase": "fire",
-                "count": 2,
-                "optional": True,
-            },
+            # ★ 这里**不要**选票档、也不要选数量。
+            #   真正预售开抢时，大麦的「去设置」预约会把场次/票档/数量
+            #   全部自动套好（票价页上直接是选中态 + 价格 + 张数），
+            #   脚本只需要点右下角「确定」。
+            #   反过来，自己去点档位会**改掉预约里配好的票档**
+            #   （实测：多点一档就弹出「预约修改成功啦」，票档被改）。
+            #   开售前票价页是「预约想看场次/票档」形态、没有价格和数量，
+            #   也点不动 —— 所以这一步只能留给大麦自己。
             # 点右下角「确定」进下单页（canvas 绘制 -> 坐标盲点）
             {
                 "action": "blind_burst",

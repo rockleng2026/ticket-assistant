@@ -204,13 +204,13 @@ def test_damai_device_timer_clicks_only_once():
     assert timer[0]["taps"] == 1, "多点会误改预约并弹窗挡住票档页"
 
 
-def test_damai_fire_clears_popup_before_selecting_tier():
-    """进票价页后要先清掉「预约修改成功啦」这类弹窗再选档。"""
+def test_damai_fire_clears_popup_before_confirm():
+    """进票价页后要先清掉「预约修改成功啦」这类弹窗，再点「确定」。"""
     steps = _steps("damai")
     fire = [s for s in steps if s.get("phase") == "fire"]
     actions = [s.get("action") for s in fire]
     assert "dismiss" in actions
-    assert actions.index("dismiss") < actions.index("select_tier_grid")
+    assert actions.index("dismiss") < actions.index("blind_burst")
 
 
 def test_damai_does_not_verify_reservation():

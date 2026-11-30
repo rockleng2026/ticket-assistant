@@ -276,15 +276,6 @@ steps:
     timeout: 4
     settle: 1.0
     optional: true
-- action: select_tier_grid
-  phase: fire
-  priority:
-  - ¥380
-  optional: true
-- action: select_quantity
-  phase: fire
-  count: 2
-  optional: true
 - action: blind_burst
   phase: fire
   target: sku_confirm
