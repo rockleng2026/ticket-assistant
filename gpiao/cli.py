@@ -662,6 +662,39 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_manual(args) -> int:
+    """人工就位 + 到点抢票（只做固定坐标点击，不做导航）。"""
+    import datetime as _dt
+
+    from .manual import DEFAULT_BUTTON, run_manual_grab
+
+    at = args.at
+    if not at and getattr(args, "in_seconds", None):
+        at = (_dt.datetime.now() + _dt.timedelta(seconds=args.in_seconds)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    if not at:
+        print("需要 --at 'YYYY-MM-DD HH:MM:SS' 或 --in <秒数>")
+        return 1
+
+    button = DEFAULT_BUTTON
+    if getattr(args, "button", None):
+        x, y = args.button.replace(" ", "").split(",")
+        button = (int(x), int(y))
+
+    return run_manual_grab(
+        at=at,
+        serial=args.serial or "b4ebadca",
+        show=args.show or "",
+        submit=bool(args.submit),
+        button=button,
+        sku_settle=float(args.sku_settle),
+        order_settle=float(args.order_settle),
+        wait_ready=float(args.wait_ready),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
 def cmd_fire(args) -> int:
     """设备已停在购买页，直接到点开抢。"""
     recipe = load_recipe(Path(args.recipe))
@@ -867,6 +900,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--auto-pay", action="store_true", help="允许自动完成付款（会真的扣钱）")
     sp.set_defaults(func=cmd_run)
 
+
+    sp = sub.add_parser("manual", help="人工就位 + 到点抢票（只点右下角，不导航）")
+    sp.add_argument("--at", help="开抢时刻 YYYY-MM-DD HH:MM:SS")
+    sp.add_argument("--in", dest="in_seconds", type=int, help="多少秒后开抢（测试用）")
+    sp.add_argument("--serial")
+    sp.add_argument("--show", help="演出名关键词，确认页面没走错")
+    sp.add_argument("--submit", action="store_true", help="最后一步也点「立即提交」（会真下单）")
+    sp.add_argument("--button", help="右下角主按钮坐标 x,y（默认 798,2613）")
+    sp.add_argument("--sku-settle", type=float, default=0.60, help="点完立即购票后等多少秒再点确定")
+    sp.add_argument("--order-settle", type=float, default=0.70, help="点完确定后等多少秒再点提交")
+    sp.add_argument("--wait-ready", type=float, default=0.0, help="不在详情页时等人手动就位的秒数")
+    sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
+    sp.set_defaults(func=cmd_manual)
 
     sp = sub.add_parser("fire", help="直接执行到点抢购（设备已就位）")
     sp.add_argument("-r", "--recipe", required=True)
