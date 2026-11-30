@@ -208,19 +208,14 @@ steps:
   quantity: 2
   optional: true
   session: '2026-12-31'
-- action: tap
-  phase: pre
-  target: buy_button
-  settle: 4.0
-  optional: true
-- action: wait
-  phase: pre
-  target: sku_panel
-  timeout: 20
 - action: scroll_top
   phase: pre
   times: 6
   settle: 0.3
+- action: wait
+  phase: pre
+  target: buy_button
+  timeout: 25
 - action: require
   phase: pre
   target: logged_out_marker
@@ -233,21 +228,29 @@ steps:
   phase: prep
 - action: device_timer
   phase: prep
-  target: sku_confirm
-  taps: 8
-  interval_ms: 140
+  target: buy_button
+  taps: 2
+  interval_ms: 600
   method: input
 - action: dump
   phase: prep
   prefix: armed-late
+- action: wait
+  phase: fire
+  target: sku_panel
+  timeout: 8
 - action: blind_burst
   phase: fire
   target: sku_confirm
   times: 4
-  interval_ms: 200
+  interval_ms: 220
   until: order_ready
   check_first: true
   check_every: 2
+- action: wait
+  phase: fire
+  target: order_ready
+  timeout: 10
 - action: burst
   phase: fire
   target: sku_confirm

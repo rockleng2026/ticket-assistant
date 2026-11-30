@@ -11,6 +11,19 @@ from typing import Any, Dict
 from .config import CST, Recipe
 
 
+def _city_show_regex(city: str, keyword: str) -> str:
+    """拼「城市 + 演出名」的正则。
+
+    大麦搜索结果里的分隔符不统一：周传雄那条是「深圳·周传雄」（U+00B7），
+    黎明那条是「深圳•黎明ROBBABA」（U+2022），还有用「・」(U+30FB) 的。
+    只认一种就会漏匹配，然后点进别的场次。
+    """
+    import re as _re
+
+    sep = r"[·•・\-_\s]?"
+    return _re.escape(city) + sep + _re.escape(keyword)
+
+
 def _meituan_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any]:
     return {
         "name": task_name,
@@ -298,6 +311,8 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
             "prep_lead_seconds": 8.0,
         },
         "device": {"connect": None, "serial": None, "auto_prepare": True},
+        # 上膛位置 = 演出详情页（临战前会检查，掉了就重新导航）
+        "armed_activity": ["projectdetail"],
         "stop_before_payment": True,
         "submit_order": False,
         "auto_pay": False,
@@ -314,21 +329,43 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
             # 同名巡演会有多个城市，搜索结果按「在售优先」排，
             # 目标城市必须排在候选最前，否则会点进别的场次
             "result_show": {
+                # ★ 必须用 resource-id 限定到「结果列表里的那一项」。
+                #   只按关键词匹配的话，会命中**搜索框**（框里也写着关键词），
+                #   于是脚本一直在点输入框，永远进不了详情页。
                 "candidates": (
-                    [{"textContains": f"{city}·{keyword}"}] if city else []
+                    [{"textMatches": _city_show_regex(city, keyword)}] if city else []
                 )
                 + [
-                    {"textContains": keyword},
-                    {"textContains": "巡回演唱会"},
+                    {
+                        "resourceId": "cn.damai:id/tv_project_name",
+                        "textContains": keyword,
+                    },
+                    {
+                        "resourceId": "cn.damai:id/tv_project_name",
+                        "textContains": "巡回演唱会",
+                    },
                 ]
             },
             # 演出身份：详情页标题形如「深圳·2026-2027周传雄…巡回演唱会-深圳站」
             "show_identity": {
+                # ★ 必须限定到「演出标题」节点（project_title_tv1）。
+                #   详情页顶部有「巡演场次」城市 tab（tour_city_name，
+                #   文字就是「深圳站」），不限定的话校验会匹配到那个 tab
+                #   而假阳性通过 —— 实测就因此停在「澳门站」上抢了半小时。
                 "candidates": (
                     [
-                        {"textContains": f"{city}·{keyword}"},
-                        {"textContains": f"{city}·"},
-                        {"textContains": f"{city}站"},
+                        {
+                            "resourceId": "cn.damai:id/project_title_tv1",
+                            "textContains": f"{city}站",
+                        },
+                        {
+                            "resourceId": "cn.damai:id/project_title_tv1",
+                            "textContains": f"{city}·",
+                        },
+                        {
+                            "resourceId": "cn.damai:id/title_tv",
+                            "textContains": f"{city}站",
+                        },
                     ]
                     if city
                     else []
@@ -342,6 +379,14 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                     {"textContains": "预售"},
                     {"textContains": "抢票加速"},
                     {"textContains": "实名制"},
+                    # 已开售的演出没有上面这些（预约专属），补几个通用的
+                    {"textContains": "购票须知"},
+                    {"textContains": "演出须知"},
+                    {"textContains": "配送方式"},
+                    {"textContains": "配送费"},
+                    # 详情页标题节点出现 = 详情页已加载完
+                    # （已开售的演出没有上面那些预约专属文案）
+                    {"resourceId": "cn.damai:id/project_title_tv1"},
                 ]
             },
             # 详情页的购买按钮：canvas 绘制，没有 text 也没有 clickable，
@@ -462,8 +507,19 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                 "fallback_hint": "搜索",
                 "settle": 5.0,
             },
-            {"action": "wait", "phase": "pre", "target": "result_show", "timeout": 20},
-            {"action": "tap", "phase": "pre", "target": "result_show", "settle": 8.0},
+            # H5 搜索结果在弱网下要 1~2 分钟才加载完（实测 4KB/s），
+            # 等 20 秒是不够的
+            {"action": "wait", "phase": "pre", "target": "result_show", "timeout": 90},
+            # 点到「演出详情页」为止：第一次点命中的是搜索建议（只到结果页），
+            # 还得再点一次结果项
+            {
+                "action": "tap_until_activity",
+                "phase": "pre",
+                "target": "result_show",
+                "contains": ["projectdetail", "ProjectDetail"],
+                "max_rounds": 5,
+                "settle": 10.0,
+            },
             # 售票公告「重要提示」弹窗
             {
                 "action": "dismiss",
@@ -476,11 +532,31 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                         "optional": True,
                     },
                     {"text": "我知道了", "timeout": 5, "settle": 1.5, "optional": True},
+                    {"text": "知道啦", "timeout": 5, "settle": 1.0, "optional": True},
+                    {"text": "预约修改成功啦", "timeout": 5, "settle": 1.0, "optional": True},
                 ],
             },
             # 确认真的进到了详情页（否则「底部宽按钮」会误匹配到别的横幅）
-            {"action": "wait", "phase": "pre", "target": "detail_ready", "timeout": 20},
+            {"action": "wait", "phase": "pre", "target": "detail_ready", "timeout": 12},
             # 核对场次（多场次的演出必须确认是用户要的那场）
+            # ★ 详情页默认停在「巡演场次」列表的第一个（不一定是目标城市），
+            #   这里主动切到目标站次。
+            {
+                "action": "tap_city",
+                "phase": "pre",
+                "city": city,
+                "settle": 3.0,
+                "optional": True,
+            },
+            # ★ 先按 Activity 确认「真的进了详情页」。
+            #   搜索结果页上也有「深圳·黎明ROBBABA演唱会2026 - 深圳站」这种标题，
+            #   只看文本的话校验会在结果页就「通过」，然后把结果页当详情页上膛。
+            {
+                "action": "require_activity",
+                "phase": "pre",
+                "contains": ["projectdetail", "ProjectDetail"],
+                "fatal": True,
+            },
             {
                 "action": "require",
                 "phase": "pre",
@@ -489,30 +565,21 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                 "fatal": True,
                 "message": "不是目标场次（城市/站点不符），已中止上膛",
             },
-            {"action": "wait", "phase": "pre", "target": "session_marker", "timeout": 8},
-            {
-                "action": "require",
-                "phase": "pre",
-                "target": "session_marker",
-                "expect": "present",
-                "message": "页面上没找到场次标识（canvas 绘制），以「去设置」里的场次为准",
-            },
-            # 核对大麦的「预约」信息（观演人/票档/票张数）
-            {
-                "action": "check_reservation",
-                "phase": "pre",
-                "tier": "¥380",
-                "quantity": 2,
-                "optional": True,
-            },
-            # ★ 关键：开抢前就进到「票价页面」并停在这里。
-            #   开抢后票档/数量/观演人都由大麦的预约机制自动套用，
-            #   到点只需要点「确定」→ 订单页 → 立即提交，
-            #   比「详情页 → 再点立即购票 → 进票价页」少一跳、少两次盲选。
-            {"action": "tap", "phase": "pre", "target": "buy_button", "settle": 4.0, "optional": True},
-            # 确认进的是票价页（详情页也有「票档」字样，不能用它判断）
-            {"action": "wait", "phase": "pre", "target": "sku_panel", "timeout": 20},
+            # ★ 不做「核对信息」这一步。
+            #   真正预售开抢时，大麦的「去设置」预约已经把场次/票价/数量/
+            #   观演人全部预填好，票档页上直接就是选中态；
+            #   核对既读不到（场次日期是 canvas 画的），又要把「去设置」
+            #   H5 页来回拉一遍（~19s），白白吃掉开抢前的窗口。
+            # ★ 关键：开抢前**停在详情页**（不要进票价页）。
+            #   2026-11-30 用户手动实战确认：大麦在开售瞬间会把票价页
+            #   **自动弹回详情页**，所以停在票价页会被弹走（坐标失效）、
+            #   库存快照还过期；停在详情页才稳定。
+            #   正确链路：详情页 --右下角「立即购票」--> 场次/票价/数量页
+            #            --右下角「确定」--> 下单页 --右下角「立即提交」--> 完成
+            #   大麦的「去设置」预约会在后面两页自动套好场次/票档/数量/观演人。
             {"action": "scroll_top", "phase": "pre", "times": 6, "settle": 0.3},
+            # 详情页必须能看到购买按钮（右下角），否则开抢时无从点起
+            {"action": "wait", "phase": "pre", "target": "buy_button", "timeout": 25},
             {
                 "action": "require",
                 "phase": "pre",
@@ -531,9 +598,13 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
             {
                 "action": "device_timer",
                 "phase": "prep",
-                "target": "sku_confirm",
-                "taps": 8,
-                "interval_ms": 140,
+                "target": "buy_button",
+                # ★ 只点 1 刀。
+                #   第 2 刀会落在票价页的票档上 —— 既会改掉「去设置」里的
+                #   预约（票档/场次被改），又会弹出「预约修改成功啦」
+                #   挡住整个票档页，后面选档和「确定」全都点不动。
+                "taps": 1,
+                "interval_ms": 600,
                 "method": "input",
             },
             {"action": "dump", "phase": "prep", "prefix": "armed-late"},
@@ -541,16 +612,48 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
             # 到点：在票价页面上盲点「确定」（票档、数量、观演人此时已被大麦的
             #   预约机制自动套好，不用再操作）。
             #   这里只做「补刀」：先确认没跳转，避免点到订单页的「提交订单」。
+            # 等票价页出现（大麦按预约自动套好场次/票档/数量）
+            {"action": "wait", "phase": "fire", "target": "sku_panel", "timeout": 8},
+            # 进票价页后可能压着弹窗（「预约修改成功啦」等），
+            # 不清掉的话底部的金额被遮住，选档和「确定」全都点不动
+            {
+                "action": "dismiss",
+                "phase": "fire",
+                "rules": [
+                    {"text": "知道啦", "timeout": 4, "settle": 1.0, "optional": True},
+                    {"text": "预约修改成功啦", "timeout": 4, "settle": 1.0, "optional": True},
+                    {"text": "我知道了", "timeout": 4, "settle": 1.0, "optional": True},
+                    {"text": "确认并知晓", "timeout": 4, "settle": 1.0, "optional": True},
+                ],
+            },
+            # 选票档 —— **幂等**：先读底部金额，已经被预约勾选好的直接跳过；
+            # 只有「已开售但没勾选」的演出才会真去点（测试用）
+            {
+                "action": "select_tier_grid",
+                "phase": "fire",
+                "priority": ["¥380"],
+                "optional": True,
+            },
+            # 选数量 —— 同样幂等：先读「N张」，够数就不点「+」
+            {
+                "action": "select_quantity",
+                "phase": "fire",
+                "count": 2,
+                "optional": True,
+            },
+            # 点右下角「确定」进下单页（canvas 绘制 -> 坐标盲点）
             {
                 "action": "blind_burst",
                 "phase": "fire",
                 "target": "sku_confirm",
                 "times": 4,
-                "interval_ms": 200,
+                "interval_ms": 220,
                 "until": "order_ready",
                 "check_first": True,
                 "check_every": 2,
             },
+            # 等下单页（观演人/价格已由预约自动关联）
+            {"action": "wait", "phase": "fire", "target": "order_ready", "timeout": 10},
             # 大麦限流弹窗：「继续尝试」**不能点**（点了退回详情页 = 丢掉排队位置）
             {
                 "action": "burst",
@@ -561,6 +664,8 @@ def _damai_recipe(task_name: str, keyword: str, city: str = "") -> Dict[str, Any
                 "window": 3.0,
                 "interval_ms": 150,
                 "check_every_ms": 150,
+                # 不做下拉刷新：开售瞬间页面自己会从「已预约」切到「立即购票」，
+                # 刷新只会打断状态、浪费时间
                 "blockers": ["我已阅读并同意", "知道了"],
                 "never_tap": ["继续尝试"],
                 "optional": True,

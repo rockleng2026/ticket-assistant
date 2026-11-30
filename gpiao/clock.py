@@ -80,7 +80,9 @@ def build_plan(target: dt.datetime, lead_seconds: float = 1.2,
 
 
 def count_down(plan: TriggerPlan, log: Optional[Callable[[str], None]] = None,
-               tick: float = 10.0) -> None:
+               tick: float = 10.0,
+               keepalive: Optional[Callable[[], None]] = None,
+               keepalive_every: float = 60.0) -> None:
     """等待到触发时刻（含进度日志）。
 
     注意：这里等的是 **fire_epoch**（= 开售时间 - lead_seconds），
@@ -93,10 +95,19 @@ def count_down(plan: TriggerPlan, log: Optional[Callable[[str], None]] = None,
     stop_epoch = plan.prep_epoch if plan.prep_epoch else plan.fire_epoch
     fire_mono = time.monotonic() + (stop_epoch - time.time())
     last_tick = float("inf")
+    last_ka = time.monotonic()
     while True:
         remaining = fire_mono - time.monotonic()
         if remaining <= 0:
             break
+        # 保活：等待期间 App 可能被切走/被杀/息屏，
+        # 每隔一会儿把它拉回前台（这一步不赶时间，越早修越好）
+        if keepalive is not None and (time.monotonic() - last_ka) >= keepalive_every:
+            last_ka = time.monotonic()
+            try:
+                keepalive()
+            except Exception:  # noqa: BLE001
+                pass
         # 平时每 tick 秒报一次，最后 10 秒每 1 秒报一次
         step = 1.0 if remaining < 10 else tick
         if remaining - last_tick >= step:

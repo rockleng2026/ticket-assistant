@@ -216,19 +216,26 @@ class Device:
         except Exception:  # noqa: BLE001
             pass
 
-    def wake_up(self) -> None:
-        """点亮屏幕并尝试拉起应用。"""
+    def wake_up(self, bring_home: bool = False) -> None:
+        """点亮屏幕。
+
+        ★ 不要再按 Home：会把 App 切到桌面，上膛位置（详情页）就没了，
+        后面到点点的其实是桌面图标。
+        2026-11-30 实测：prep 阶段的 wake 动作把大麦按回桌面，
+        结果设备端定时器点在了手机桌面的「相机」上。
+        """
         try:
             if not self._d.info.get("screenOn"):
                 self._d.screen_on()
                 time.sleep(0.6)
         except Exception:  # noqa: BLE001
             pass
-        try:
-            self._d.press("home")
-            time.sleep(0.3)
-        except Exception:  # noqa: BLE001
-            pass
+        if bring_home:
+            try:
+                self._d.press("home")
+                time.sleep(0.3)
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------------- 锁屏 ----------------
 

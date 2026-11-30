@@ -216,16 +216,26 @@ def apply_params_to_recipe(recipe: Recipe, task: Task) -> Recipe:
             # 同名巡演会有多个城市，搜索结果按「在售优先」排序，
             # 目标城市必须排在候选最前面，否则会点进别的场次
             city = task.target.get("city") or ""
+            from .platforms import _city_show_regex
+
             city_cand = (
-                [{"textContains": f"{city}·{recipe.concert.search_keyword}"}]
+                [{"textMatches": _city_show_regex(city, recipe.concert.search_keyword)}]
                 if city
                 else []
             )
+            # 兜底候选必须带 resource-id，否则会命中**搜索框**
+            # （框里也写着关键词，点了永远进不了详情页）
             recipe.selectors["result_show"] = {
                 "candidates": city_cand
                 + [
-                    {"textContains": task.target["result_match"]},
-                    {"textContains": recipe.concert.search_keyword},
+                    {
+                        "resourceId": "cn.damai:id/tv_project_name",
+                        "textContains": task.target["result_match"],
+                    },
+                    {
+                        "resourceId": "cn.damai:id/tv_project_name",
+                        "textContains": recipe.concert.search_keyword,
+                    },
                 ]
             }
     # 场次标记跟着任务的场次走（多场次的演出要核对）
@@ -247,6 +257,9 @@ def apply_params_to_recipe(recipe: Recipe, task: Task) -> Recipe:
         # 下单前的价格校验也要跟着任务的价格走
         if step.get("requires_submit") and step.get("verify_price"):
             step["verify_price"] = list(prices)[0] if prices else step["verify_price"]
+        # 切城市（巡演站次）也要跟着任务的目标城市走
+        if step.get("action") == "tap_city" and task.target.get("city"):
+            step["city"] = task.target["city"]
         # 预约核对（观演人/票档/票张数/场次）也要跟着任务参数走
         if step.get("action") == "check_reservation":
             if prices:

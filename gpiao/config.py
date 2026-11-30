@@ -216,6 +216,8 @@ class Recipe:
     device: DeviceConfig = dataclasses.field(default_factory=DeviceConfig)
     selectors: Dict[str, Any] = dataclasses.field(default_factory=dict)
     steps: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+    # 上膛位置对应的 Activity 关键字（临战前检查「还站在详情页吗」）
+    armed_activity: List[str] = dataclasses.field(default_factory=list)
     stop_before_payment: bool = True
     submit_order: bool = False
     auto_pay: bool = False
@@ -233,6 +235,7 @@ class Recipe:
             device=DeviceConfig.from_dict(raw.get("device", {})),
             selectors=raw.get("selectors", {}) or {},
             steps=raw.get("steps", []) or [],
+            armed_activity=list(raw.get("armed_activity", []) or []),
             stop_before_payment=bool(raw.get("stop_before_payment", True)),
             submit_order=bool(raw.get("submit_order", False)),
             auto_pay=bool(raw.get("auto_pay", False)),
@@ -291,6 +294,7 @@ class Recipe:
             "device": dataclasses.asdict(self.device),
             "selectors": self.selectors,
             "steps": self.steps,
+            "armed_activity": list(self.armed_activity),
             "stop_before_payment": self.stop_before_payment,
             "submit_order": self.submit_order,
             "auto_pay": self.auto_pay,

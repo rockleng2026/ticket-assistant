@@ -452,6 +452,91 @@ def _act_device_timer(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
     return StepResult("device_timer", ok, "armed" if ok else "failed")
 
 
+def _act_tap_until_activity(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """反复点同一个目标，直到当前 Activity 变成期望的那个。
+
+    为什么需要它：大麦搜索时，输入关键字后先弹**搜索建议**，
+    点建议只会进到「搜索结果页」；还要再点一次结果项才进「演出详情页」。
+    只点一次的话，脚本会把**结果页**当成详情页上膛。
+    """
+    name = step["target"]
+    t = ctx.target(name)
+    want = step.get("contains") or []
+    if isinstance(want, str):
+        want = [want]
+    max_rounds = int(step.get("max_rounds", 4))
+    settle = float(step.get("settle", 5.0))
+    size = ctx.screen_size()
+
+    for i in range(max_rounds):
+        try:
+            _pkg, act = ctx.device.app_current()
+        except Exception:  # noqa: BLE001
+            act = ""
+        if any(str(w).lower() in (act or "").lower() for w in want):
+            _log_step(ctx, f"tap_until_activity: 第 {i + 1} 轮，已在 {act}")
+            return StepResult("tap_until_activity", True, act)
+        m = t.find(ctx.device, size)
+        if m is None:
+            _log_step(ctx, f"tap_until_activity: 第 {i + 1} 轮找不到 {name}")
+            time.sleep(settle)
+            continue
+
+        before = act
+        t.click_match(m, ctx.device, size)
+        _log_step(ctx, f"tap_until_activity: 第 {i + 1} 轮点击 {name}")
+        # 点击后**等 Activity 真的变了**再进下一轮：
+        # 大麦的 H5 详情页在弱网下要十几秒才起来，
+        # 固定 sleep 会误判成「没跳转」然后又点一轮。
+        deadline = time.monotonic() + settle
+        changed = False
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            try:
+                now_act = ctx.device.app_current()[1]
+            except Exception:  # noqa: BLE001
+                continue
+            if now_act != before:
+                changed = True
+                break
+        if not changed:
+            time.sleep(0.5)
+
+    try:
+        _pkg, act = ctx.device.app_current()
+    except Exception:  # noqa: BLE001
+        act = ""
+    ok = any(str(w).lower() in (act or "").lower() for w in want)
+    _log_step(ctx, f"tap_until_activity: {max_rounds} 轮后仍在 {act}")
+    return StepResult("tap_until_activity", ok, act)
+
+
+def _act_require_activity(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """按当前 Activity 判定「现在到底在哪个页面」。
+
+    为什么必须看 Activity 而不是看文本：
+    搜索结果页上也有「深圳·黎明ROBBABA演唱会2026 - 深圳站」这样的标题，
+    纯文本校验在结果页就会「通过」，于是脚本把**结果页**当成详情页上膛，
+    开抢时点了个寂寞。Activity 名是唯一可靠的页面身份。
+    """
+    want = step.get("contains") or []
+    if isinstance(want, str):
+        want = [want]
+    try:
+        _pkg, act = ctx.device.app_current()
+    except Exception as exc:  # noqa: BLE001
+        _log_step(ctx, f"require_activity: 读取当前页面失败: {exc}")
+        return StepResult("require_activity", False, "error")
+
+    ok = any(str(w).lower() in (act or "").lower() for w in want)
+    if ok:
+        _log_step(ctx, f"require_activity({act}): 满足")
+    else:
+        _log_step(ctx, f"require_activity: 当前在 {act}，期望包含 {want}")
+        _safe_shot(ctx, "require-activity")
+    return StepResult("require_activity", ok, act)
+
+
 def _act_stop_device_timer(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
     """停掉设备端还在跑的定时器（防止它继续点到订单页上）。"""
     try:
@@ -611,6 +696,61 @@ def _expand_dialog(ctx: FlowContext, target: Target, size, offsets) -> bool:
             _log_step(ctx, f"弹层正文已展开（偏移 {off}px）")
             return True
     return False
+
+
+def _act_tap_city(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
+    """把演出详情页切到目标城市/站次。
+
+    大麦的详情页顶部有「巡演场次」切换 tab（resource-id=tour_city_name，
+    如「中国澳门站」「深圳站」），**默认停在列表里的第一个**，
+    不一定是我们要的那个站 —— 实测就默认停在「澳门站」，
+    而城市校验只看「深圳站」这个 tab 文字还会假阳性通过。
+    所以这里主动点一下目标城市，并等标题刷新。
+    """
+    city = step.get("city")
+    if not city:
+        _log_step(ctx, "tap_city: 没指定城市，跳过")
+        return StepResult("tap_city", True, "no-city")
+    rid = step.get("resource_id", "cn.damai:id/tour_city_name")
+    size = ctx.screen_size()
+    try:
+        node = ctx.device.u2(resourceId=rid, textContains=city)
+    except Exception:  # noqa: BLE001
+        node = None
+    if node is None or not node.exists:
+        _log_step(ctx, f"tap_city: 详情页没有「{city}」站次 tab（可能只有一场）")
+        return StepResult("tap_city", True, "no-tab")
+
+    try:
+        node.click()
+    except Exception:  # noqa: BLE001
+        b = node.info.get("bounds") or {}
+        left, top = b.get("left", 0), b.get("top", 0)
+        right, bottom = b.get("right", 0), b.get("bottom", 0)
+        ctx.device.tap((left + right) // 2, (top + bottom) // 2)
+    _log_step(ctx, f"tap_city: 已点击「{city}」站次")
+
+    # 等标题真的切过去（弱网下详情页可能还在加载，
+    # 点了之后标题要过几秒才刷新 —— 立刻校验会误判成「没切」）
+    deadline = time.monotonic() + float(step.get("timeout", 20.0))
+    title_rid = step.get("title_resource_id", "cn.damai:id/project_title_tv1")
+    while time.monotonic() < deadline:
+        time.sleep(0.8)
+        try:
+            titles = ctx.device.u2(resourceId=title_rid)
+        except Exception:  # noqa: BLE001
+            continue
+        if not titles.count:
+            continue
+        try:
+            title = titles[0].get_text() or ""
+        except Exception:  # noqa: BLE001
+            continue
+        if city in title:
+            _log_step(ctx, f"tap_city: 已切到「{title}」")
+            return StepResult("tap_city", True, title)
+    _log_step(ctx, f"tap_city: 等待标题切到「{city}」超时")
+    return StepResult("tap_city", False, city)
 
 
 def _act_dismiss(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
@@ -853,21 +993,39 @@ def _read_sku_price(ctx: FlowContext, size):
                 if y1 > h * 0.85:
                     yuan = (x2, y1, y2)
                     break
-    if yuan is None:
-        return None
 
+    if yuan is not None:
+        for node in root.iter("node"):
+            t = (node.get("text", "") or "").strip()
+            if not _re.fullmatch(r"\d+(?:\.\d+)?", t):
+                continue
+            b = node.get("bounds", "") or ""
+            m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", b)
+            if not m:
+                continue
+            x1, y1, x2, y2 = (int(g) for g in m.groups())
+            if y1 < h * 0.85:
+                continue
+            if x1 - yuan[0] <= 40:
+                return t
+
+    # 兜底 1：大麦不一定把金额放在最底部，而是写在「数量」行旁边
+    #   （resource-id=tv_select_price_detail，形如「（¥1688票档）」）。
     for node in root.iter("node"):
-        t = (node.get("text", "") or "").strip()
-        if not _re.fullmatch(r"\d+(?:\.\d+)?", t):
+        if (node.get("resource-id") or "") != "cn.damai:id/tv_select_price_detail":
             continue
-        b = node.get("bounds", "") or ""
-        m = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", b)
-        if not m:
+        t = (node.get("text") or "")
+        m2 = _re.search(r"(\d+(?:\.\d+)?)", t)
+        if m2:
+            return m2.group(1)
+
+    # 兜底 2：底部金额节点 tv_price 的 bounds 可能是 [0,0][0,0]（几何读不到），
+    #   但 text 永远是金额 —— 直接按 resource-id 取。
+    for node in root.iter("node"):
+        if (node.get("resource-id") or "") != "cn.damai:id/tv_price":
             continue
-        x1, y1, x2, y2 = (int(g) for g in m.groups())
-        if y1 < h * 0.85:
-            continue
-        if x1 - yuan[0] <= 40:
+        t = (node.get("text") or "").strip()
+        if _re.fullmatch(r"\d+(?:\.\d+)?", t):
             return t
     return None
 
@@ -892,6 +1050,37 @@ def _tier_row_coords(ctx: FlowContext, size):
         return []
 
     w, h = size
+
+    # ★ 首选：票档区里的**每一张档位卡片**（ll_perform_item）。
+    #   只按「可预约/缺货登记」标签推算的话，**没有标签的可售档位会被整个漏掉**
+    #   （实测深圳站 5 档里只有 3 档带标签，另 2 档是可售的却推不出来）。
+    cards = []
+    for cont in root.iter("node"):
+        if (cont.get("resource-id") or "") != "cn.damai:id/project_detail_perform_price_flowlayout":
+            continue
+        for node in cont.iter("node"):
+            if (node.get("resource-id") or "") != "cn.damai:id/ll_perform_item":
+                continue
+            b = node.get("bounds", "") or ""
+            m = _re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", b)
+            if not m:
+                continue
+            x1, y1, x2, y2 = (int(g) for g in m.groups())
+            # 价格文字在卡片内层 item_flowlayout 的左侧
+            fx1 = x1
+            for sub in node.iter("node"):
+                if (sub.get("resource-id") or "") != "cn.damai:id/item_flowlayout":
+                    continue
+                sb = sub.get("bounds", "") or ""
+                sm = _re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", sb)
+                if sm:
+                    fx1 = int(sm.group(1))
+                    break
+            cards.append(((y1 + y2) // 2, max(x1 + 20, fx1 + 20)))
+    if cards:
+        cards.sort()
+        return [[round(px / w, 4), round(cy / h, 4)] for cy, px in cards]
+
     marks = ("可预约", "缺货登记", "缺货", "已预约", "不可售")
     rows = []
     for node in root.iter("node"):
@@ -1252,7 +1441,14 @@ def _act_wake(ctx: FlowContext, step: Dict[str, Any]) -> StepResult:
     所以这一项必须在流程最前面做；解锁不了就直接失败，别等到开票才发现。
     """
     device = ctx.device
+    # ★ 只点亮屏幕，**不要按 Home**（会把 App 切到桌面，上膛位置就没了）
     device.wake_up()
+    if step.get("bring_app") and hasattr(device, "app_start"):
+        try:
+            device.app_start(ctx.recipe.app.package)
+            time.sleep(float(step.get("settle", 1.2)))
+        except Exception:  # noqa: BLE001
+            pass
     locked = False
     if hasattr(device, "keyguard_showing"):
         locked = device.keyguard_showing()
@@ -1498,6 +1694,9 @@ ACTIONS = {
     "burst": _act_burst,
     "blind_burst": _act_blind_burst,
     "device_timer": _act_device_timer,
+    "require_activity": _act_require_activity,
+    "tap_city": _act_tap_city,
+    "tap_until_activity": _act_tap_until_activity,
     "stop_device_timer": _act_stop_device_timer,
     "check_reservation": _act_check_reservation,
     "verify_price": _act_verify_price,
@@ -1553,17 +1752,78 @@ def run_steps(ctx: FlowContext, steps: List[Dict[str, Any]], phase: Optional[str
         if not result.ok and not step.get("optional"):
             all_ok = False
             if step.get("fatal", False):
-                break
+                # ★ 必须真的中止整个流程：只是 break 的话，
+                #   上膛失败后流程照样会跑到「等开售 → 触发」，
+                #   在错误的位置上打出一个毫无意义的订单。
+                raise FlowError(
+                    f"{action} 致命步骤失败（{result.detail or '不满足'}），已中止"
+                )
         if action == "stop":
             break
     return all_ok
+
+
+def _armed_activity_ok(ctx: FlowContext) -> Optional[bool]:
+    """当前是否还站在「上膛位置」（详情页）。
+
+    返回 None 表示这个配方没配置 armed_activity，不做检查。
+    """
+    want = list(getattr(ctx.recipe, "armed_activity", []) or [])
+    if not want:
+        return None
+    try:
+        _pkg, act = ctx.device.app_current()
+    except Exception:  # noqa: BLE001
+        return False
+    ok = any(str(w).lower() in (act or "").lower() for w in want)
+    return ok
+
+
+def make_keepalive(ctx: FlowContext):
+    """等待期间的保活回调：保证开抢瞬间手机还站在「上膛位置」。
+
+    上膛到开抢可能隔很久（有的任务要等几十分钟），这期间 App 可能被
+    切走、被系统回收、甚至被自己的 H5 页面清掉任务栈。所以每隔一段时间
+    就检查一次，不在位就**提前**重新导航 —— 导航过程不赶时间，
+    越早修越安全（弱网下大麦的 H5 搜索要一两分钟）。
+    """
+
+    def _kb() -> None:
+        try:
+            ctx.device.wake_up()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            state = _armed_activity_ok(ctx)
+        except Exception:  # noqa: BLE001
+            state = None
+        if state is False:
+            pre_steps = [s for s in ctx.recipe.steps if s.get("phase") == "pre"]
+            if pre_steps:
+                _log_step(ctx, "保活：已不在上膛位置，重新导航一遍")
+                run_steps(ctx, pre_steps, phase="pre")
+
+    return _kb
 
 
 def run_fire(ctx: FlowContext, plan: TriggerPlan) -> bool:
     """等待到点，然后执行 phase=fire 的步骤。"""
     # 「临战准备」：开抢前几秒做最后准备（保活、刷新库存、下发定时器）
     prep_steps = [s for s in ctx.recipe.steps if s.get("phase") == "prep"]
+    pre_steps = [s for s in ctx.recipe.steps if s.get("phase") == "pre"]
     if prep_steps:
+        # ★ 上膛之后可能隔很久才开抢，这期间 App 会被切走/被杀/息屏
+        #   （实测：上膛后 8 分钟，大麦自己退到了桌面）。
+        #   所以开抢前必须确认「还站在详情页」，掉了就重新导航一遍。
+        #   导航过程不赶时间（弱网下 H5 搜索要一两分钟），越早修越好。
+        if pre_steps:
+            state = _armed_activity_ok(ctx)
+            if state is False:
+                _log_step(ctx, "临战检查：已不在详情页，重新走一遍导航")
+                run_steps(ctx, pre_steps, phase="pre")
+                state = _armed_activity_ok(ctx)
+                if state is False:
+                    _log_step(ctx, "临战检查：重新导航后仍不在详情页，触发阶段可能失败")
         _log_step(ctx, f"临战准备（{len(prep_steps)} 步）")
         run_steps(ctx, prep_steps, phase="prep")
     fire_steps = [s for s in ctx.recipe.steps if s.get("phase") == "fire"]

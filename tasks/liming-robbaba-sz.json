@@ -1,0 +1,46 @@
+{
+  "id": "liming-robbaba-sz",
+  "name": "黎明ROBBABA演唱会2026-深圳站(大麦,测试)",
+  "platform": "damai",
+  "status": "fired",
+  "created_at": "2026-11-30 15:12:00",
+  "schedule": {
+    "sale_at": "2026-11-30 15:20:00",
+    "prepare_lead_minutes": 60,
+    "lead_seconds": 0.5
+  },
+  "target": {
+    "keyword": "黎明ROBBABA",
+    "show_name": "黎明ROBBABA演唱会2026-深圳站(大麦,测试)",
+    "city": "深圳",
+    "result_match": "黎明ROBBABA",
+    "session": null
+  },
+  "params": {
+    "tier_priority": [
+      "¥1688"
+    ],
+    "quantity": 2,
+    "attendees": 2,
+    "attendees_filled": true
+  },
+  "recipe": "recipes/liming-robbaba-sz.yaml",
+  "history": [
+    {
+      "ts": "2026-11-30 15:12:00",
+      "event": "created"
+    },
+    {
+      "ts": "2026-11-30 15:12:03",
+      "event": "armed"
+    },
+    {
+      "ts": "2026-11-30 15:13:03",
+      "event": "armed_ok"
+    },
+    {
+      "ts": "2026-11-30 15:20:28",
+      "event": "fired"
+    }
+  ]
+}

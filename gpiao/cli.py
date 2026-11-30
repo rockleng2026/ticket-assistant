@@ -341,7 +341,16 @@ def cmd_task(args) -> int:
 
         print("\n▶ 准备阶段")
 
-        run_steps(ctx, recipe.steps, phase="pre")
+        try:
+            ok_pre = run_steps(ctx, recipe.steps, phase="pre")
+        except Exception as exc:  # noqa: BLE001
+            print(f"\n⛔ 准备阶段中止: {exc}")
+            print("   上膛没有成功 —— 绝不能在错误的位置上开抢。")
+            return 2
+        if not ok_pre:
+            print("\n⛔ 准备阶段未通过（可加 --force 强行继续）")
+            if not args.force:
+                return 2
         device.screenshot("armed")
         t.status = "armed"
         t.log("armed_ok")
@@ -354,14 +363,15 @@ def cmd_task(args) -> int:
                 print(f"  · {line}")
             return 0
 
-        plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds)
+        plan = clock.build_plan(recipe.sale.at, recipe.sale.lead_seconds,
+                                 recipe.sale.prep_lead_seconds)
         print(f"\n▶ {plan.describe()}")
         if args.skip_wait:
             print("  --skip-wait：立即触发")
             plan.fire_epoch = clock.now().timestamp()
-        clock.count_down(plan, print)
+        from .flow import make_keepalive, run_fire
 
-        from .flow import run_fire
+        clock.count_down(plan, print, keepalive=make_keepalive(ctx))
 
         print("\n▶ 触发阶段")
         run_fire(ctx, plan)
@@ -666,7 +676,9 @@ def cmd_fire(args) -> int:
 
     if plan is None:
         plan = clock.build_plan(clock.now(), 0)
-    clock.count_down(plan, print)
+    from .flow import make_keepalive
+
+    clock.count_down(plan, print, keepalive=make_keepalive(ctx))
     run_fire(ctx, plan)
     device.screenshot("after-fire")
     print(f"证据目录: {recorder.dir}")

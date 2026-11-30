@@ -26,25 +26,53 @@ def test_damai_template_valid():
     assert any("coord" in c for c in buy)
 
 
-def test_damai_has_reservation_check_step():
+def test_damai_has_no_reservation_check_step():
+    """不做「核对信息」这一步。
+
+    2026-11-30 用户手动实战确认：真正预售开抢时，大麦的「去设置」预约
+    已经把场次/票价/数量/观演人全部预填好，票价页上直接是选中态。
+    核对既读不到（场次日期是 canvas 画的），又要把「去设置」H5 页
+    来回拉一遍（~19s），白白吃掉开抢前的窗口。
+    """
     r = build_recipe("damai", "测试", "潘玮柏")
     actions = [s.get("action") for s in r.steps]
-    assert "check_reservation" in actions
+    assert "check_reservation" not in actions
+    # 也不能再等那个永远读不到的场次标记
+    waits = [(s.get("action"), s.get("target")) for s in r.steps if s.get("action") == "wait"]
+    assert ("wait", "session_marker") not in waits
+
+
+def test_damai_fire_selects_tier_and_quantity_idempotently():
+    """fire 阶段要幂等地选档+选数量（预约已选就跳过，已开售未选才选）。"""
+    r = build_recipe("damai", "测试", "潘玮柏")
+    fire = [s for s in r.steps if s.get("phase") == "fire"]
+    acts = [s.get("action") for s in fire]
+    assert "select_tier_grid" in acts
+    assert "select_quantity" in acts
 
 
 def test_result_match_syncs_into_selectors():
-    """搜索结果要用更精确的匹配串，避免点到搜索框里刚输入的字。"""
+    """搜索结果要用更精确的匹配串，避免点到搜索框里刚输入的字。
+
+    兜底候选必须带 resource-id：大麦搜索框里也写着关键词，
+    只按关键词匹配会命中输入框，点了永远进不了详情页。
+    """
     recipe = build_recipe("damai", "测试", "潘玮柏")
     task = Task(
         id="t",
         name="测试",
-        target={"keyword": "潘玮柏", "result_match": "MADLOVE:ULTRA"},
+        target={"keyword": "潘玮柏", "result_match": "MADLOVE:ULTRA", "city": "深圳"},
         params={"tier_priority": ["¥380"], "quantity": 1, "attendees": 1},
     )
     apply_params_to_recipe(recipe, task)
     assert recipe.concert.result_match == "MADLOVE:ULTRA"
     cands = recipe.selectors["result_show"]["candidates"]
-    assert cands[0] == {"textContains": "MADLOVE:ULTRA"}
+    # 城市限定的候选排第一（且兼容 '·' 与 '•' 两种分隔符）
+    assert "textMatches" in cands[0]
+    assert "深圳" in cands[0]["textMatches"] and "潘玮柏" in cands[0]["textMatches"]
+    # 其余候选必须限定在结果列表的 resource-id 上
+    for c in cands[1:]:
+        assert c.get("resourceId") == "cn.damai:id/tv_project_name", c
 
 
 def test_damai_task_roundtrip(tmp_path: Path):
