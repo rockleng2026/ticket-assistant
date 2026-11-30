@@ -191,6 +191,27 @@ class Device:
         """设备时间 - 电脑时间（秒）。正数表示设备慢。"""
         return self.device_epoch() - time.time()
 
+    def device_epoch_ms(self) -> float:
+        """设备端的毫秒时间戳。"""
+        out = shell_text(self._d, "date +%s%3N").strip()
+        try:
+            return float(out)
+        except ValueError:
+            return float(self.device_epoch()) * 1000.0
+
+    def clock_skew_ms(self) -> float:
+        """设备时钟 - 电脑时钟（毫秒），已补偿 adb 往返延迟。
+
+        重要：设备端脚本必须用**换算过的**目标时刻，
+        否则会整体偏移一个时钟差（实测这台机器设备比电脑慢 ~700ms，
+        直接把电脑的 epoch 传给设备，触发点会晚 700ms）。
+        """
+        t0 = time.time()
+        dev = self.device_epoch_ms()
+        t1 = time.time()
+        # 设备取时间的时刻落在往返区间的中点附近
+        return dev - (t0 + t1) / 2.0 * 1000.0
+
     def package_installed(self, package: str) -> bool:
         out = shell_text(self._d, f"pm list packages {package}")
         return package in out
