@@ -692,6 +692,8 @@ def cmd_manual(args) -> int:
         order_settle=float(args.order_settle),
         wait_ready=float(args.wait_ready),
         dry_run=bool(getattr(args, "dry_run", False)),
+        taps=int(getattr(args, "taps", 20)),
+        tap_interval=float(getattr(args, "tap_interval", 0.15)),
     )
 
 
@@ -911,6 +913,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--sku-settle", type=float, default=0.60, help="点完立即购票后等多少秒再点确定")
     sp.add_argument("--order-settle", type=float, default=0.70, help="点完确定后等多少秒再点提交")
     sp.add_argument("--wait-ready", type=float, default=0.0, help="不在详情页时等人手动就位的秒数")
+    sp.add_argument("--taps", type=int, default=20,
+                    help="对右下角连点多少次（覆盖立即购票/确定/立即提交）")
+    sp.add_argument("--tap-interval", type=float, default=0.15,
+                    help="连点间隔秒（页面没渲染好就多点一会儿）")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)
 

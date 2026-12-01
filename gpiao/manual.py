@@ -37,6 +37,8 @@ from .device import Device
 ACT_DETAIL = ("projectdetail", "ProjectDetail")   # 演出详情页
 ACT_SKU = ("NcovSkuActivity", "sku")               # 票价页
 ACT_ORDER = ("OrderActivity", "newtradeorder")     # 下单页
+# 连点模式下，这三个页面的右下角都是「主按钮」，从哪个页面开始都能接着点
+ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
 
 DEFAULT_BUTTON = (798, 2613)
 
@@ -92,6 +94,8 @@ def run_manual_grab(
     order_settle: float = 0.70,
     wait_ready: float = 0.0,
     dry_run: bool = False,
+    taps: int = 20,
+    tap_interval: float = 0.15,
 ) -> int:
     d = u2.connect(serial)
     bx, by = button
@@ -100,10 +104,10 @@ def run_manual_grab(
     deadline = time.monotonic() + max(0.0, wait_ready)
     while True:
         act = _current_activity(d)
-        if any(m.lower() in act.lower() for m in ACT_DETAIL):
+        if any(m.lower() in act.lower() for m in ACT_ANY):
             break
         if time.monotonic() > deadline:
-            print("✗ 当前不在演出详情页")
+            print("✗ 当前不在大麦的演出页面")
             print(f"   现在的页面: {act}")
             print("\n请手动把手机打开到【演出首页（详情页）】，并选好城市/站次，然后重新运行。")
             print("（加 --wait-ready 60 可以让它等你操作）")
@@ -111,9 +115,15 @@ def run_manual_grab(
         print(f"… 等待人工就位（当前 {act}）")
         time.sleep(2.0)
 
+    where = "详情页"
+    if any(m.lower() in act.lower() for m in ACT_SKU):
+        where = "票价页"
+    elif any(m.lower() in act.lower() for m in ACT_ORDER):
+        where = "下单页"
+
     title = _page_title(d)
-    print(f"✓ 已就位：{title or '(标题读不到)'}")
-    if show and show not in title:
+    print(f"✓ 已就位（{where}）：{title or '(标题读不到)'}")
+    if show and where == "详情页" and title and show not in title:
         print(f"⚠ 标题里没有「{show}」，确认一下是不是这场演出！")
 
     # ---------------- 时钟换算 ----------------
@@ -122,8 +132,9 @@ def run_manual_grab(
     target = dt.datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp()
     target_dev_ms = int(target * 1000 + skew)
     print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms")
-    plan = f"立即购票 -> {sku_settle:.2f}s -> 确定 -> {order_settle:.2f}s -> "
-    plan += "立即提交" if submit else "（不点提交）"
+    plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
+            f" -> 立即购票/确定/立即提交")
+    plan += "，到下单页后收手（不提交）" if not submit else "，一路点到提交成功"
     print(f"右下角坐标 ({bx},{by})   连点计划: {plan}")
     if dry_run:
         print("\n(dry-run：不下发脚本)")
@@ -132,6 +143,18 @@ def run_manual_grab(
     # ---------------- 下发设备端连点脚本 ----------------
     log_path = "/data/local/tmp/manual-grab.log"
     script_path = "/data/local/tmp/manual-grab.sh"
+    # ★ 核心：三个页面的主按钮在**同一个位置**（右下角），所以
+    #   从 T0 开始对这一个坐标**一路连点**就行：
+    #     点「立即购票」-> 票价页 -> 点「确定」-> 下单页 -> 点「立即提交」
+    #   页面一变，按钮就变了，连点自动就打到下一个按钮上。
+    #
+    #   为什么要连点而不是等固定时间：票价页/下单页是 H5+canvas 渲染，
+    #   渲染完成的时刻不确定（实测 0.6s 不够，会点空）。
+    #   连点保证「渲染好的那一瞬间」一定能点到。
+    #
+    #   连点会跨过「立即提交」—— 所以脚本自己盯一下当前 Activity：
+    #   到了下单页，没开 --submit 就收手（停在提交前）；
+    #   开了 --submit 就继续点，命中「立即提交」。
     body = [
         "#!/system/bin/sh",
         f"T={target_dev_ms}",
@@ -142,19 +165,31 @@ def run_manual_grab(
         "  D=$((T-N))",
         "  if [ $D -gt 40 ]; then sleep 0.02; fi",
         "done",
-        f'echo "$(date +%s%3N) t0-buy" >> {log_path}',
-        f"input tap {bx} {by}",
-        f"sleep {sku_settle:.3f}",
-        f'echo "$(date +%s%3N) t1-confirm" >> {log_path}',
-        f"input tap {bx} {by}",
+        "i=0",
+        "ORD=0",
+        f"while [ $i -lt {int(taps)} ]; do",
+        f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
+        f"  input tap {bx} {by}",
+        "  i=$((i+1))",
+        # 每 2 次查一次当前页面（dumpsys 在设备端跑，比 PC 端查快）
+        "  if [ $((i % 2)) -eq 0 ]; then",
+        "    F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+        "    case \"$F\" in",
+        "      *OrderActivity*|*order*)",
+        "        ORD=1",
+        f'        echo "$(date +%s%3N) reached-order" >> {log_path}',
+        "        ;;",
+        "    esac",
+        "  fi",
+        # 到了下单页：不开 --submit 就收手；开了就继续点「立即提交」
+        "  if [ $ORD -eq 1 ]; then",
+        f'    if [ "{1 if submit else 0}" -eq 0 ]; then break; fi',
+        "    if [ $i -ge 40 ]; then break; fi",
+        "  fi",
+        f"  sleep {tap_interval:.3f}",
+        "done",
+        f'echo "$(date +%s%3N) t-end" >> {log_path}',
     ]
-    if submit:
-        body += [
-            f"sleep {order_settle:.3f}",
-            f'echo "$(date +%s%3N) t2-submit" >> {log_path}',
-            f"input tap {bx} {by}",
-        ]
-    body.append(f'echo "$(date +%s%3N) t-end" >> {log_path}')
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
     Path(local).parent.mkdir(parents=True, exist_ok=True)
@@ -179,14 +214,22 @@ def run_manual_grab(
         if p and p[0].isdigit():
             marks[p[1]] = int(p[0])
 
-    labels = {"t0-buy": "点「立即购票」", "t1-confirm": "点「确定」",
-              "t2-submit": "点「立即提交」", "t-end": "脚本结束"}
     print("\n===== 时序（已换算到电脑时钟）=====")
     print(f"开抢时刻        {int(target * 1000)}")
-    for k in ("t0-buy", "t1-confirm", "t2-submit", "t-end"):
-        if k in marks:
-            pc = int(marks[k] - skew)
-            print(f"{labels[k]:16s} {pc}  偏差 {pc - int(target * 1000):+d} ms")
+    base = int(target * 1000)
+    for key in sorted(marks, key=lambda k: marks[k]):
+        pc = int(marks[key] - skew)
+        if key.startswith("tap") and key[3:].isdigit():
+            n = int(key[3:])
+            name = {0: "第1刀 立即购票/确定", 1: "第2刀 确定/提交"}.get(
+                n, f"第{n+1}刀")
+        elif key == "reached-order":
+            name = "★ 到达下单页"
+        elif key == "t-end":
+            name = "脚本结束"
+        else:
+            name = key
+        print(f"{name:18s} {pc}  偏差 {pc - base:+d} ms")
     print(f"结束页面        {_current_activity(d)}")
     if not submit:
         print("\n（没点「立即提交」—— 订单未生成，脚本按要求停在提交前）")
