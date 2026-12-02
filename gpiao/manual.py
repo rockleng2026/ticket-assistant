@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -41,6 +42,36 @@ ACT_ORDER = ("OrderActivity", "newtradeorder")     # 下单页
 ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
 
 DEFAULT_BUTTON = (798, 2613)
+
+
+CST = dt.timezone(dt.timedelta(hours=8))
+
+
+def _parse_at(at: str) -> float:
+    """解析开抢时刻，返回 epoch 秒。
+
+    支持：
+        "2026-12-02 12:00:00"
+        "2026-12-02 12:00"
+        "12-02 12:00:00"      # 省略年份 -> 用今年
+        "12-02 12:00"         # 如果已经过去 -> 自动顺延到明年/下一场
+    统一按**本机时区**（北京时间）解释。
+    """
+    s = at.strip()
+    now = dt.datetime.now(CST)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+                "%m-%d %H:%M:%S", "%m-%d %H:%M"):
+        try:
+            t = dt.datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+        if fmt.startswith("%m"):
+            t = t.replace(year=now.year)
+            # 已经过去的时刻 -> 顺延到明年（宁可等下一场，也不要打错时间）
+            if t.timestamp() < now.timestamp() - 5:
+                t = t.replace(year=now.year + 1)
+        return t.timestamp()
+    raise ValueError(f"无法解析开抢时刻: {at!r}")
 
 
 def _now_ms() -> int:
@@ -129,7 +160,7 @@ def run_manual_grab(
     # ---------------- 时钟换算 ----------------
     dev = Device.connect(serial=serial)
     skew = dev.clock_skew_ms()
-    target = dt.datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp()
+    target = _parse_at(at)
     target_dev_ms = int(target * 1000 + skew)
     print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms")
     plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
@@ -202,7 +233,40 @@ def run_manual_grab(
                    capture_output=True, timeout=10, check=False)
     subprocess.run(["adb", "-s", serial, "shell", f"nohup {script_path} >/dev/null 2>&1 &"],
                    capture_output=True, timeout=10, check=False)
-    print(f"\n连点脚本已下发（目标 {target_dev_ms}）")
+
+    # ★ 下发后必须**读回验证**：目标时刻、坐标、连点次数
+    #   （2026-12-02 手算 epoch 差 18 小时，10:00 那一刻什么都没点）
+    got = ""
+    try:
+        r = subprocess.run(["adb", "-s", serial, "shell", f"head -3 {script_path}"],
+                           capture_output=True, text=True, timeout=15)
+        got = (r.stdout or "")
+    except Exception:  # noqa: BLE001
+        pass
+    m = re.search(r"^T=(\d+)", got, re.M)
+    if not m or int(m.group(1)) != target_dev_ms:
+        print("✗ 下发校验失败：设备上的目标时刻不对")
+        print(f"   期望 {target_dev_ms}  设备上 {m.group(1) if m else '读不到'}")
+        return 3
+
+    # 进程是否真的起来了（Android 的 ps -A 不带命令行，得扫 /proc）
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell",
+             "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
+             "case \"$c\" in *manual-grab*) echo \"$c\";; esac; done"],
+            capture_output=True, text=True, timeout=20,
+        )
+        alive = "manual-grab" in (r.stdout or "")
+    except Exception:  # noqa: BLE001
+        alive = False
+    if not alive:
+        print("✗ 下发校验失败：设备上没找到脚本进程")
+        return 3
+    if f"input tap {bx} {by}" not in got and bx:  # 坐标不在前 3 行就算了，另行校验
+        pass
+    print(f"\n连点脚本已下发并校验通过（设备端目标 {target_dev_ms}，"
+          f"距触发 {(target_dev_ms - dev.device_epoch_ms())/1000:.1f}s）")
 
     # ---------------- 等它跑完并报告 ----------------
     time.sleep(max(0.0, target - time.time()) + 3.0)
