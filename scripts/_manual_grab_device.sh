@@ -1,5 +1,5 @@
 #!/system/bin/sh
-T=1796212800206
+T=1796212800255
 while : ; do
   N=$(date +%s%3N)
   [ $N -ge $T ] && break
@@ -11,16 +11,70 @@ isorder() {
   case "$F" in *OrderActivity*|*order*) return 0;; esac
   return 1
 }
-i=0
-while [ $i -lt 20 ]; do
-  echo "$(date +%s%3N) tap$i" >> /data/local/tmp/manual-grab.log
+echo "$(date +%s%3N) step-buy" >> /data/local/tmp/manual-grab.log
+input tap 798 2613
+sleep 0.600
+echo "$(date +%s%3N) step-confirm0" >> /data/local/tmp/manual-grab.log
+input tap 798 2613
+sleep 0.160
+if ! isorder; then
+  echo "$(date +%s%3N) step-tier0" >> /data/local/tmp/manual-grab.log
+  input tap 74 537
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm0" >> /data/local/tmp/manual-grab.log
   input tap 798 2613
-  i=$((i+1))
-  if isorder; then
-    break
-  fi
-  sleep 0.100
-done
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier1" >> /data/local/tmp/manual-grab.log
+  input tap 74 737
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm1" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier2" >> /data/local/tmp/manual-grab.log
+  input tap 74 937
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm2" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier3" >> /data/local/tmp/manual-grab.log
+  input tap 74 1137
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm3" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier4" >> /data/local/tmp/manual-grab.log
+  input tap 74 1337
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm4" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier5" >> /data/local/tmp/manual-grab.log
+  input tap 74 1537
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm5" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier6" >> /data/local/tmp/manual-grab.log
+  input tap 74 1737
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm6" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+  echo "$(date +%s%3N) step-tier7" >> /data/local/tmp/manual-grab.log
+  input tap 74 1937
+  sleep 0.160
+  echo "$(date +%s%3N) step-confirm7" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.160
+  if isorder; then break; fi
+fi
 if isorder; then
   echo "$(date +%s%3N) reached-order" >> /data/local/tmp/manual-grab.log
   sleep 0.700

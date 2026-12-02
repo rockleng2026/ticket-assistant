@@ -190,6 +190,7 @@ def run_manual_grab(
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
     no_wait: bool = False,
+    lead: float = 0.40,
 ) -> int:
     # u2.connect 在设备离线时会**无限等待**（实测能挂几十分钟），
     # 所以先做一次 adb 在线预检，不在线就快速失败并给出可执行的提示。
@@ -243,8 +244,13 @@ def run_manual_grab(
     dev = Device.connect(serial=serial)
     skew = dev.clock_skew_ms()
     target = _parse_at(at)
-    target_dev_ms = int(target * 1000 + skew)
-    print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms")
+    # ★ 提前量：点「立即购票」会**立刻**向服务器发 sku 请求，
+    #   服务器响应回来才渲染出票价页。所以要在开售**之前**一点点把请求发出去，
+    #   让它正好在开售瞬间到达 —— 页面一出来就是可售态，
+    #   而不是拿到「还没开售」的旧数据（页面显示缺货/无票，还得再刷一次）。
+    target_dev_ms = int(target * 1000 + skew - float(lead) * 1000)
+    print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms   "
+          f"提前量 {lead:+.2f}s（点击「立即购票」提前发出 sku 请求）")
     if tiers:
         def _tag(t):
             p = t.get("price") or ""
