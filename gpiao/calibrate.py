@@ -100,35 +100,24 @@ def calibrate(serial: str = "b4ebadca", scroll_top: bool = True) -> dict:
     if scroll_top:
         # 滚回顶部，保证坐标可复现（用 adb，别用 u2 的 jsonrpc —— 会掉线）
         w, h = 1264, 2780
-        for _ in range(6):
-            _shell(serial, f"input swipe {w//2} {int(h*0.28)} {w//2} {int(h*0.80)} 220")
-            time.sleep(0.4)
+        # 从下往上拉 = 内容下移 = 回到顶部（原来写反了，往下拉会滚到底部）
+        for _ in range(8):
+            _shell(serial, f"input swipe {w//2} {int(h*0.80)} {w//2} {int(h*0.25)} 200")
+            time.sleep(0.35)
         time.sleep(1.2)
 
+    # ★ 只读不点！在大麦里「点击某个票档」= 修改「去设置」里的**预约**，
+    #   为了读价格去逐档点击会把用户的预约票档改掉（实测把 ¥399 改成了 ¥929）。
     cards = _tier_cards(u)
     tiers = []
-    print(f"票档卡片 {len(cards)} 张，逐档读价…")
-    last_price = ""
+    print(f"票档卡片 {len(cards)} 张（只读不点，避免改动预约）")
     for idx, (x, y) in enumerate(cards):
-        dev.tap(x, y)
-        time.sleep(0.9)
-        price = _read_price(u)
-        if price and price != last_price and price != "0":
-            last_price = price
-            tiers.append({"price": price, "x": x, "y": y, "index": idx})
-            print(f"  #{idx} ({x},{y}) -> ¥{price}")
-        else:
-            # 预约态没有价格文本（票档是 canvas 画的），但**位置**照样能用：
-            # 大麦的票档按价格从低到高排列，位置即顺序。
-            tiers.append({"price": "", "x": x, "y": y, "index": idx})
-            print(f"  #{idx} ({x},{y}) -> 价格读不到（canvas 绘制），记位置")
+        tiers.append({"price": "", "x": x, "y": y, "index": idx})
+        print(f"  #{idx} ({x},{y})")
 
-    # 标定会留下最后一档选中，点回第一档（更接近用户原本的预约档位）
-    if tiers:
-        first = tiers[0]
-        dev.tap(first["x"], first["y"])
-        time.sleep(0.8)
-        print(f"已把选中状态复位到第 1 档")
+    cur = _read_price(u)
+    if cur:
+        print(f"当前底部金额 ¥{cur}")
 
     return {"tiers": tiers}
 
