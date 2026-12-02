@@ -189,6 +189,7 @@ def run_manual_grab(
     tiers: Optional[List[Dict[str, Any]]] = None,
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
+    no_wait: bool = False,
 ) -> int:
     # u2.connect 在设备离线时会**无限等待**（实测能挂几十分钟），
     # 所以先做一次 adb 在线预检，不在线就快速失败并给出可执行的提示。
@@ -403,6 +404,11 @@ def run_manual_grab(
     print("  开抢后想看结果：重新连上电脑执行  gpiao manual --check")
 
     # ---------------- 等它跑完并报告 ----------------
+    if no_wait:
+        # 部署完立刻返回：开抢时不需要电脑陪着
+        print("(--no-wait：已部署，不等待触发。开抢时手机自己点；"
+              "开抢后连回电脑执行 gpiao manual --check 看结果)")
+        return 0
     time.sleep(max(0.0, target - time.time()) + 3.0)
     out = subprocess.run(["adb", "-s", serial, "shell", f"cat {log_path}"],
                          capture_output=True, text=True, timeout=15).stdout

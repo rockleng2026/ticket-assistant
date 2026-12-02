@@ -709,6 +709,7 @@ def cmd_manual(args) -> int:
         taps=int(getattr(args, "taps", 20)),
         tap_interval=float(getattr(args, "tap_interval", 0.15)),
         args_tiers_file=getattr(args, "tiers", "") or "",
+        no_wait=bool(getattr(args, "no_wait", False)),
     )
 
 
@@ -939,6 +940,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="连点间隔秒（页面没渲染好就多点一会儿）")
     sp.add_argument("--check", action="store_true",
                     help="只检查设备端脚本是否就位 + 打印连点日志（不需要电脑守着）")
+    sp.add_argument("--no-wait", action="store_true",
+                    help="部署完立刻返回（不等到开抢）—— 部署后就可以拔线")
     sp.add_argument("--tiers", help="档位表 json（gpiao calibrate 生成）—— 启用阶梯式换档")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)
