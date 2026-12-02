@@ -1,5 +1,5 @@
 #!/system/bin/sh
-T=1796185335191
+T=1796212800185
 while : ; do
   N=$(date +%s%3N)
   [ $N -ge $T ] && break
@@ -11,36 +11,27 @@ isorder() {
   case "$F" in *OrderActivity*|*order*) return 0;; esac
   return 1
 }
-echo "$(date +%s%3N) step-buy" >> /data/local/tmp/manual-grab.log
-input tap 798 2613
-sleep 0.600
-echo "$(date +%s%3N) step-confirm0" >> /data/local/tmp/manual-grab.log
-input tap 798 2613
-sleep 0.160
-if ! isorder; then
-  echo "$(date +%s%3N) step-tier500" >> /data/local/tmp/manual-grab.log
-  input tap 74 1430
-  sleep 0.160
-  echo "$(date +%s%3N) step-confirm500" >> /data/local/tmp/manual-grab.log
+i=0
+while [ $i -lt 20 ]; do
+  echo "$(date +%s%3N) tap$i" >> /data/local/tmp/manual-grab.log
   input tap 798 2613
-  sleep 0.160
-  if isorder; then break; fi
-  echo "$(date +%s%3N) step-tier580" >> /data/local/tmp/manual-grab.log
-  input tap 74 1630
-  sleep 0.160
-  echo "$(date +%s%3N) step-confirm580" >> /data/local/tmp/manual-grab.log
-  input tap 798 2613
-  sleep 0.160
-  if isorder; then break; fi
-  echo "$(date +%s%3N) step-tier880" >> /data/local/tmp/manual-grab.log
-  input tap 74 1830
-  sleep 0.160
-  echo "$(date +%s%3N) step-confirm880" >> /data/local/tmp/manual-grab.log
-  input tap 798 2613
-  sleep 0.160
-  if isorder; then break; fi
-fi
+  i=$((i+1))
+  if isorder; then
+    break
+  fi
+  sleep 0.150
+done
 if isorder; then
   echo "$(date +%s%3N) reached-order" >> /data/local/tmp/manual-grab.log
+  sleep 0.700
+  echo "$(date +%s%3N) step-submit" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  j=0
+  while [ $j -lt 8 ]; do
+    echo "$(date +%s%3N) submit$j" >> /data/local/tmp/manual-grab.log
+    input tap 798 2613
+    j=$((j+1))
+    sleep 0.15
+  done
 fi
 echo "$(date +%s%3N) t-end" >> /data/local/tmp/manual-grab.log

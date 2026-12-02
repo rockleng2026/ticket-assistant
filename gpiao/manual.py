@@ -116,6 +116,51 @@ def _wait_activity(d: u2.Device, marks: Tuple[str, ...], timeout: float) -> Tupl
     return False, int((time.perf_counter() - t0) * 1000)
 
 
+def check_deployed(serial: str = "b4ebadca") -> int:
+    """检查设备端连点脚本是否就位 + 打印连点日志。
+
+    用途：
+      * 部署完、拔线前 —— 确认脚本在跑、目标时刻对
+      * 开抢后重新连上电脑 —— 看连了多少刀、走到哪一步
+    """
+
+    def _sh(cmd: str) -> str:
+        r = subprocess.run(["adb", "-s", serial, "shell", cmd],
+                           capture_output=True, text=True, timeout=25, errors="ignore")
+        return (r.stdout or "").strip()
+
+    print("=== 设备端脚本 ===")
+    head = _sh("head -3 /data/local/tmp/manual-grab.sh")
+    print(head or "  (没有脚本)")
+    m = re.search(r"^T=(\d+)", head, re.M)
+    if m:
+        target_dev = int(m.group(1))
+        now = int(_sh("date +%s%3N") or 0)
+        t = dt.datetime.fromtimestamp(target_dev / 1000, CST)
+        print(f"  目标时刻 {t:%Y-%m-%d %H:%M:%S}   距触发 {(target_dev - now)/1000:.0f}s")
+
+    print("\n=== 脚本进程 ===")
+    procs = _sh(
+        "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
+        "case \"$c\" in *manual-grab*) echo \"  $c\";; esac; done"
+    )
+    print(procs or "  (没在跑 —— 已执行完，或被系统清掉了)")
+
+    print("\n=== 连点日志 ===")
+    log = _sh("cat /data/local/tmp/manual-grab.log")
+    lines = [l for l in log.splitlines() if l.strip()]
+    if not lines:
+        print("  (还没有连点记录)")
+    else:
+        for l in lines[:10]:
+            print("   ", l)
+        if len(lines) > 16:
+            print("    ...")
+        for l in lines[-10:]:
+            print("   ", l)
+    return 0
+
+
 def run_manual_grab(
     at: str,
     serial: str = "b4ebadca",
@@ -127,7 +172,7 @@ def run_manual_grab(
     wait_ready: float = 0.0,
     dry_run: bool = False,
     taps: int = 20,
-    tap_interval: float = 0.15,
+    tap_interval: float = 0.10,
     tiers: Optional[List[Dict[str, Any]]] = None,
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
@@ -168,6 +213,9 @@ def run_manual_grab(
             tiers = data.get("tiers") or []
             print(f"档位表: {args_tiers_file} -> "
                   f"{[t['price'] for t in tiers]}")
+            if not tiers:
+                print("⚠ 档位表是空的 -> 不会自动换档！"
+                      "档位缺货时会一直点空（先跑 gpiao calibrate 标定）")
         except Exception as exc:  # noqa: BLE001
             print(f"⚠ 档位表读取失败: {exc}")
 
@@ -326,6 +374,9 @@ def run_manual_grab(
         pass
     print(f"\n连点脚本已下发并校验通过（设备端目标 {target_dev_ms}，"
           f"距触发 {(target_dev_ms - dev.device_epoch_ms())/1000:.1f}s）")
+    print("★ 现在可以把数据线拔了、手机单独放着 —— 脚本在设备端自己计时自己点，")
+    print("  开抢时**不需要**电脑。唯一要求：别重启手机、别让手机息屏（已开 stayon）。")
+    print("  开抢后想看结果：重新连上电脑执行  gpiao manual --check")
 
     # ---------------- 等它跑完并报告 ----------------
     time.sleep(max(0.0, target - time.time()) + 3.0)
