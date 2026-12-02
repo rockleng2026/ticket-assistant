@@ -662,6 +662,15 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_calibrate(args) -> int:
+    """标定票价页各档位的坐标与价格。"""
+    from .calibrate import calibrate, save
+
+    data = calibrate(serial=args.serial)
+    save(args.out, data)
+    return 0
+
+
 def cmd_manual(args) -> int:
     """人工就位 + 到点抢票（只做固定坐标点击，不做导航）。"""
     import datetime as _dt
@@ -694,6 +703,7 @@ def cmd_manual(args) -> int:
         dry_run=bool(getattr(args, "dry_run", False)),
         taps=int(getattr(args, "taps", 20)),
         tap_interval=float(getattr(args, "tap_interval", 0.15)),
+        args_tiers_file=getattr(args, "tiers", "") or "",
     )
 
 
@@ -903,6 +913,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_run)
 
 
+    sp = sub.add_parser("calibrate", help="标定票价页各档位的坐标（票价页上跑）")
+    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--out", default="tiers.json", help="输出 json 路径")
+    sp.set_defaults(func=cmd_calibrate)
+
     sp = sub.add_parser("manual", help="人工就位 + 到点抢票（只点右下角，不导航）")
     sp.add_argument("--at", help="开抢时刻 YYYY-MM-DD HH:MM:SS")
     sp.add_argument("--in", dest="in_seconds", type=int, help="多少秒后开抢（测试用）")
@@ -917,6 +932,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="对右下角连点多少次（覆盖立即购票/确定/立即提交）")
     sp.add_argument("--tap-interval", type=float, default=0.15,
                     help="连点间隔秒（页面没渲染好就多点一会儿）")
+    sp.add_argument("--tiers", help="档位表 json（gpiao calibrate 生成）—— 启用阶梯式换档")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)
 

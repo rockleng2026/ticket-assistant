@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import json
 import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import uiautomator2 as u2
 
@@ -127,6 +128,9 @@ def run_manual_grab(
     dry_run: bool = False,
     taps: int = 20,
     tap_interval: float = 0.15,
+    tiers: Optional[List[Dict[str, Any]]] = None,
+    ladder_gap: float = 0.16,
+    args_tiers_file: str = "",
 ) -> int:
     d = u2.connect(serial)
     bx, by = button
@@ -158,14 +162,28 @@ def run_manual_grab(
         print(f"⚠ 标题里没有「{show}」，确认一下是不是这场演出！")
 
     # ---------------- 时钟换算 ----------------
+    if tiers is None and args_tiers_file:
+        try:
+            data = json.loads(io.open(args_tiers_file, encoding="utf-8").read())
+            tiers = data.get("tiers") or []
+            print(f"档位表: {args_tiers_file} -> "
+                  f"{[t['price'] for t in tiers]}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠ 档位表读取失败: {exc}")
+
     dev = Device.connect(serial=serial)
     skew = dev.clock_skew_ms()
     target = _parse_at(at)
     target_dev_ms = int(target * 1000 + skew)
     print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms")
-    plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
-            f" -> 立即购票/确定/立即提交")
-    plan += "，到下单页后收手（不提交）" if not submit else "，一路点到提交成功"
+    if tiers:
+        plan = (f"阶梯式：立即购票 -> 确定 -> "
+                f"{' -> '.join('档位¥' + t['price'] + ' -> 确定' for t in tiers)}"
+                f"（每步用 dumpsys 判页面）")
+    else:
+        plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
+                f" -> 立即购票/确定/立即提交")
+    plan += "；到下单页后收手（不提交）" if not submit else "；一路点到提交成功"
     print(f"右下角坐标 ({bx},{by})   连点计划: {plan}")
     if dry_run:
         print("\n(dry-run：不下发脚本)")
@@ -196,31 +214,72 @@ def run_manual_grab(
         "  D=$((T-N))",
         "  if [ $D -gt 40 ]; then sleep 0.02; fi",
         "done",
-        "i=0",
-        "ORD=0",
-        f"while [ $i -lt {int(taps)} ]; do",
-        f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
-        f"  input tap {bx} {by}",
-        "  i=$((i+1))",
-        # 每 2 次查一次当前页面（dumpsys 在设备端跑，比 PC 端查快）
-        "  if [ $((i % 2)) -eq 0 ]; then",
-        "    F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-        "    case \"$F\" in",
-        "      *OrderActivity*|*order*)",
-        "        ORD=1",
-        f'        echo "$(date +%s%3N) reached-order" >> {log_path}',
-        "        ;;",
-        "    esac",
-        "  fi",
-        # 到了下单页：不开 --submit 就收手；开了就继续点「立即提交」
-        "  if [ $ORD -eq 1 ]; then",
-        f'    if [ "{1 if submit else 0}" -eq 0 ]; then break; fi',
-        "    if [ $i -ge 40 ]; then break; fi",
-        "  fi",
-        f"  sleep {tap_interval:.3f}",
-        "done",
-        f'echo "$(date +%s%3N) t-end" >> {log_path}',
+        # 判断当前是否已在下单页
+        "isorder() {",
+        "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+        '  case "$F" in *OrderActivity*|*order*) return 0;; esac',
+        "  return 1",
+        "}",
     ]
+
+    if tiers:
+        # ---------- 阶梯式：先吃自动勾选的红利，不行再逐个换档 ----------
+        body += [
+            f'echo "$(date +%s%3N) step-buy" >> {log_path}',
+            f"input tap {bx} {by}",
+            f"sleep {sku_settle:.3f}",
+            # 第一次直接点「确定」——如果大麦自动勾选了预约的档位，这一下就成了
+            f'echo "$(date +%s%3N) step-confirm0" >> {log_path}',
+            f"input tap {bx} {by}",
+            f"sleep {ladder_gap:.3f}",
+            "if ! isorder; then",
+        ]
+        for t in tiers:
+            body += [
+                f'  echo "$(date +%s%3N) step-tier{t["price"]}" >> {log_path}',
+                f"  input tap {int(t['x'])} {int(t['y'])}",
+                f"  sleep {ladder_gap:.3f}",
+                f'  echo "$(date +%s%3N) step-confirm{t["price"]}" >> {log_path}',
+                f"  input tap {bx} {by}",
+                f"  sleep {ladder_gap:.3f}",
+                "  if isorder; then break; fi",
+            ]
+        body += ["fi"]
+    else:
+        # ---------- 纯连点：一个坐标一路点到底 ----------
+        body += [
+            "i=0",
+            "while [ $i -lt %d ]; do" % int(taps),
+            f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
+            f"  input tap {bx} {by}",
+            "  i=$((i+1))",
+            "  if isorder; then",
+            "    break",
+            "  fi",
+            f"  sleep {tap_interval:.3f}",
+            "done",
+        ]
+
+    # ---------- 到了下单页：提交 or 收手 ----------
+    body += [
+        "if isorder; then",
+        f'  echo "$(date +%s%3N) reached-order" >> {log_path}',
+    ]
+    if submit:
+        body += [
+            f"  sleep {order_settle:.3f}",
+            f'  echo "$(date +%s%3N) step-submit" >> {log_path}',
+            f"  input tap {bx} {by}",
+            "  j=0",
+            "  while [ $j -lt 8 ]; do",
+            f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
+            f"    input tap {bx} {by}",
+            "    j=$((j+1))",
+            "    sleep 0.15",
+            "  done",
+        ]
+    body += ["fi"]
+    body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
     Path(local).parent.mkdir(parents=True, exist_ok=True)
