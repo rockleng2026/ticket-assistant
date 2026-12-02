@@ -711,6 +711,8 @@ def cmd_manual(args) -> int:
         args_tiers_file=getattr(args, "tiers", "") or "",
         no_wait=bool(getattr(args, "no_wait", False)),
         lead=float(getattr(args, "lead", 0.40)),
+        retry_on_limit=not bool(getattr(args, "no_retry", False)),
+        retry_window=float(getattr(args, "retry_window", 20.0)),
     )
 
 
@@ -945,6 +947,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="部署完立刻返回（不等到开抢）—— 部署后就可以拔线")
     sp.add_argument("--lead", type=float, default=0.40,
                     help="提前量秒：点「立即购票」提前多少秒发 sku 请求（默认 0.4）")
+    sp.add_argument("--retry-window", type=float, default=20.0,
+                    help="触发后多久内做限流重试（秒，默认 20）")
+    sp.add_argument("--no-retry", action="store_true",
+                    help="不做限流重试（被限流弹回详情页就收手）")
     sp.add_argument("--tiers", help="档位表 json（gpiao calibrate 生成）—— 启用阶梯式换档")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)

@@ -116,6 +116,28 @@ def _wait_activity(d: u2.Device, marks: Tuple[str, ...], timeout: float) -> Tupl
     return False, int((time.perf_counter() - t0) * 1000)
 
 
+def _text_exists(dev, txt: str) -> bool:
+    try:
+        return dev.u2(textContains=txt).exists
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _tap_text(dev, txt: str) -> None:
+    try:
+        dev.u2(textContains=txt).click()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _act_name(dev) -> str:
+    """当前 Activity 名。"""
+    try:
+        return dev.app_current()[1] or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _device_online(serial: str) -> bool:
     """adb 层面确认设备在线（避免 u2.connect 无限等待）。"""
     try:
@@ -191,6 +213,8 @@ def run_manual_grab(
     args_tiers_file: str = "",
     no_wait: bool = False,
     lead: float = 0.40,
+    retry_on_limit: bool = True,
+    retry_window: float = 20.0,
 ) -> int:
     # u2.connect 在设备离线时会**无限等待**（实测能挂几十分钟），
     # 所以先做一次 adb 在线预检，不在线就快速失败并给出可执行的提示。
@@ -408,6 +432,46 @@ def run_manual_grab(
     print("★ 现在可以把数据线拔了、手机单独放着 —— 脚本在设备端自己计时自己点，")
     print("  开抢时**不需要**电脑。唯一要求：别重启手机、别让手机息屏（已开 stayon）。")
     print("  开抢后想看结果：重新连上电脑执行  gpiao manual --check")
+
+    # ---------------- 触发后的「限流重试」----------------
+    # 大麦限流时会弹「抢票人数太多啦」，点掉后**退回详情页**。
+    # 这时候如果就此收手，就等于放弃了这一次排队 —— 必须**原地再点一次**
+    # 「立即购票」重新发 sku 请求、重新排队。
+    if retry_on_limit and not no_wait:
+        print("\n(限流重试已开)")
+        end = time.time() + float(retry_window)
+        last_act = ""
+        while time.time() < end:
+            time.sleep(0.22)
+            try:
+                cur = _act_name(dev)
+            except Exception:  # noqa: BLE001
+                continue
+
+            # 1) 弹窗挡路 -> 点掉它（「抢票人数太多啦 / 继续尝试」）
+            for txt in ("抢票人数", "继续尝试", "人数太多"):
+                try:
+                    if _text_exists(dev, txt):
+                        print(f"  [{time.strftime('%H:%M:%S')}] 限流弹窗 -> 点掉")
+                        _tap_text(dev, txt)
+                        time.sleep(0.4)
+                        break
+                except Exception:  # noqa: BLE001
+                    pass
+
+            if cur == last_act:
+                continue
+            last_act = cur
+            if "projectdetail" in cur.lower():
+                # 2) 回到详情页 -> 重新点「立即购票」，再排一次队
+                print(f"  [{time.strftime('%H:%M:%S')}] 回到详情页，重新点「立即购票」")
+                try:
+                    dev.tap(bx, by)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif "order" in cur.lower():
+                print(f"  [{time.strftime('%H:%M:%S')}] 到达下单页")
+                break
 
     # ---------------- 等它跑完并报告 ----------------
     if no_wait:
