@@ -116,6 +116,19 @@ def _wait_activity(d: u2.Device, marks: Tuple[str, ...], timeout: float) -> Tupl
     return False, int((time.perf_counter() - t0) * 1000)
 
 
+def _device_online(serial: str) -> bool:
+    """adb 层面确认设备在线（避免 u2.connect 无限等待）。"""
+    try:
+        r = subprocess.run(["adb", "devices"], capture_output=True, text=True,
+                           timeout=15, errors="ignore")
+        for line in (r.stdout or "").splitlines():
+            if line.strip().startswith(serial):
+                return line.strip().endswith("device")
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def check_deployed(serial: str = "b4ebadca") -> int:
     """检查设备端连点脚本是否就位 + 打印连点日志。
 
@@ -177,6 +190,13 @@ def run_manual_grab(
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
 ) -> int:
+    # u2.connect 在设备离线时会**无限等待**（实测能挂几十分钟），
+    # 所以先做一次 adb 在线预检，不在线就快速失败并给出可执行的提示。
+    if not _device_online(serial):
+        print("✗ 设备不在线，adb devices 看不到它")
+        print("   插好数据线 / adb connect <ip>:5555 / adb reconnect")
+        return 4
+
     d = u2.connect(serial)
     bx, by = button
 
@@ -225,8 +245,12 @@ def run_manual_grab(
     target_dev_ms = int(target * 1000 + skew)
     print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms")
     if tiers:
+        def _tag(t):
+            p = t.get("price") or ""
+            return f"档位¥{p}" if p else f"第{t.get('index', 0)+1}档"
+
         plan = (f"阶梯式：立即购票 -> 确定 -> "
-                f"{' -> '.join('档位¥' + t['price'] + ' -> 确定' for t in tiers)}"
+                f"{' -> '.join(_tag(t) + ' -> 确定' for t in tiers)}"
                 f"（每步用 dumpsys 判页面）")
     else:
         plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
@@ -284,10 +308,10 @@ def run_manual_grab(
         ]
         for t in tiers:
             body += [
-                f'  echo "$(date +%s%3N) step-tier{t["price"]}" >> {log_path}',
+                f'  echo "$(date +%s%3N) step-tier{t.get("price") or t.get("index", 0)}" >> {log_path}',
                 f"  input tap {int(t['x'])} {int(t['y'])}",
                 f"  sleep {ladder_gap:.3f}",
-                f'  echo "$(date +%s%3N) step-confirm{t["price"]}" >> {log_path}',
+                f'  echo "$(date +%s%3N) step-confirm{t.get("price") or t.get("index", 0)}" >> {log_path}',
                 f"  input tap {bx} {by}",
                 f"  sleep {ladder_gap:.3f}",
                 "  if isorder; then break; fi",

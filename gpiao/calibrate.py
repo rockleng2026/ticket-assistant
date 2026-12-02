@@ -60,11 +60,23 @@ def _read_price(u: u2.Device) -> Optional[str]:
 
 
 def _tier_cards(u: u2.Device) -> List[tuple[int, int]]:
-    """票档区每一张卡片（按 resource-id=ll_perform_item 定位）。"""
+    """票档区每一张卡片（按 resource-id=ll_perform_item 定位）。
+
+    注意：页面顶部还有**场次**卡片也是 ll_perform_item，要用「票档」标题
+    (tv_price_name) 的 y 坐标把场次区排除掉，否则会把场次当票档。
+    """
     try:
         xml = u.dump_hierarchy()
     except Exception:  # noqa: BLE001
         return []
+    price_top = 0
+    for m in re.finditer(r"<node[^>]*>", xml):
+        s = m.group(0)
+        rid = re.search(r'resource-id="([^"]*)"', s)
+        b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s)
+        if rid and rid.group(1).endswith("tv_price_name") and b:
+            price_top = int(b.group(2))
+            break
     out = []
     for m in re.finditer(r"<node[^>]*>", xml):
         s = m.group(0)
@@ -75,6 +87,8 @@ def _tier_cards(u: u2.Device) -> List[tuple[int, int]]:
         if not b:
             continue
         x1, y1, x2, y2 = map(int, b.groups())
+        if price_top and y1 < price_top:
+            continue          # 场次区的卡，跳过
         out.append((x1, (y1 + y2) // 2))
     return out
 
@@ -94,25 +108,27 @@ def calibrate(serial: str = "b4ebadca", scroll_top: bool = True) -> dict:
     cards = _tier_cards(u)
     tiers = []
     print(f"票档卡片 {len(cards)} 张，逐档读价…")
-    for (x, y) in cards:
+    last_price = ""
+    for idx, (x, y) in enumerate(cards):
         dev.tap(x, y)
         time.sleep(0.9)
         price = _read_price(u)
-        if not price:
-            continue
-        # 价格只认一次有效（选中态的金额会变），去重
-        if any(t["price"] == price for t in tiers):
-            continue
-        tiers.append({"price": price, "x": x, "y": y})
-        print(f"  ({x},{y}) -> ¥{price}")
+        if price and price != last_price and price != "0":
+            last_price = price
+            tiers.append({"price": price, "x": x, "y": y, "index": idx})
+            print(f"  #{idx} ({x},{y}) -> ¥{price}")
+        else:
+            # 预约态没有价格文本（票档是 canvas 画的），但**位置**照样能用：
+            # 大麦的票档按价格从低到高排列，位置即顺序。
+            tiers.append({"price": "", "x": x, "y": y, "index": idx})
+            print(f"  #{idx} ({x},{y}) -> 价格读不到（canvas 绘制），记位置")
 
-    # 恢复「未选中」状态？标定会留下最后一档选中，先取消它
-    # （大麦点已选中的档会取消选择）
+    # 标定会留下最后一档选中，点回第一档（更接近用户原本的预约档位）
     if tiers:
-        last = tiers[-1]
-        dev.tap(last["x"], last["y"])
+        first = tiers[0]
+        dev.tap(first["x"], first["y"])
         time.sleep(0.8)
-        print(f"已取消选中最后一档 ¥{last['price']}")
+        print(f"已把选中状态复位到第 1 档")
 
     return {"tiers": tiers}
 
