@@ -212,7 +212,8 @@ def run_manual_grab(
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
     no_wait: bool = False,
-    lead: float = 0.40,
+    lead: float = 0.10,
+    refresh_before_confirm: bool = True,
     retry_on_limit: bool = True,
     retry_window: float = 20.0,
 ) -> int:
@@ -362,6 +363,23 @@ def run_manual_grab(
             f"  sleep {tap_interval:.3f}",
             "done",
         ]
+        if refresh_before_confirm:
+            # ★ 开售后**刷新一次票价页**。
+            #   大麦的 sku 接口在开售瞬间可能还返回开售前的数据
+            #   （页面是「预约想看场次/票档」形态、没有选中态），
+            #   下拉刷新让 App 重新拉一次库存 —— 这时才是开售后的数据，
+            #   大麦也才会自动勾上预约的场次/票档/数量。
+            body += [
+                "if ! isorder; then",
+                f'  echo "$(date +%s%3N) refresh" >> {log_path}',
+                # 从下往上滑 = 触发下拉刷新
+                "  input swipe 632 2200 632 1100 260",
+                "  sleep 0.9",
+                f'  echo "$(date +%s%3N) confirm-after-refresh" >> {log_path}',
+                f"  input tap {bx} {by}",
+                "  sleep 0.35",
+                "fi",
+            ]
 
     # ---------- 到了下单页：提交 or 收手 ----------
     body += [
