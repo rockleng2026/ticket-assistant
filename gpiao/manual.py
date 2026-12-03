@@ -438,7 +438,13 @@ def run_manual_grab(
     # 这时候如果就此收手，就等于放弃了这一次排队 —— 必须**原地再点一次**
     # 「立即购票」重新发 sku 请求、重新排队。
     if retry_on_limit and not no_wait:
-        print("\n(限流重试已开)")
+        # ★ 必须**等到触发时刻之后**再开始盯！
+        #   否则开抢前就会不停点「立即购票」，把页面状态搞乱、
+        #   还可能提前把自己打出限流。
+        wait_to = target - 0.15
+        while time.time() < wait_to:
+            time.sleep(0.1)
+        print(f"\n(限流重试已开，{time.strftime('%H:%M:%S')} 起盯)")
         end = time.time() + float(retry_window)
         last_act = ""
         while time.time() < end:
