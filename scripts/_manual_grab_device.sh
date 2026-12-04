@@ -1,5 +1,5 @@
 #!/system/bin/sh
-T=1796273999863
+T=1796353200006
 while : ; do
   N=$(date +%s%3N)
   [ $N -ge $T ] && break
@@ -12,7 +12,7 @@ isorder() {
   return 1
 }
 i=0
-while [ $i -lt 20 ]; do
+while [ $i -lt 50 ]; do
   echo "$(date +%s%3N) tap$i" >> /data/local/tmp/manual-grab.log
   input tap 798 2613
   i=$((i+1))
@@ -21,6 +21,14 @@ while [ $i -lt 20 ]; do
   fi
   sleep 0.100
 done
+if ! isorder; then
+  echo "$(date +%s%3N) refresh" >> /data/local/tmp/manual-grab.log
+  input swipe 632 2200 632 1100 260
+  sleep 0.9
+  echo "$(date +%s%3N) confirm-after-refresh" >> /data/local/tmp/manual-grab.log
+  input tap 798 2613
+  sleep 0.35
+fi
 if isorder; then
   echo "$(date +%s%3N) reached-order" >> /data/local/tmp/manual-grab.log
   sleep 0.700
