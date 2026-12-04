@@ -388,7 +388,10 @@ def run_manual_grab(
     ]
     if submit:
         body += [
-            f"  sleep {order_settle:.3f}",
+            # ★ 不要等！进到下单页就立刻提交。
+            #   等 0.7s 足以让票被别人抢走（2026-12-04 刘若英就是这么丢的：
+            #   T0+7.1s 进的单、7.9s 才提交，提交时票已售罄）。
+            "  sleep 0.12",
             f'  echo "$(date +%s%3N) step-submit" >> {log_path}',
             f"  input tap {bx} {by}",
             "  j=0",
