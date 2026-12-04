@@ -1,0 +1,303 @@
+"""2.0 抢票引擎：以「请求链」而不是「点击」为优化目标。
+
+和 1.0（gpiao/manual.py）的差别：
+
+1. **主动选档，绕过大麦的「自动勾选」**
+   1.0 依赖大麦替你把预约的场次/票档/数量自动套上，这要多等一个服务端
+   往返 + 分配（实测 ~1.5 秒，占整个请求链的一半以上）。
+   2.0 自己点那个档位：「点某个档位」在大麦里的语义是改「去设置」的预约，
+   而我们点的正是预约里已经配好的那一档 —— 预约不变、无副作用，
+   但省掉了那 1.5 秒。
+   *前提*：档位表里必须带价格（canvas 画的票价在预约态读不到，
+   要在票还能读到价格时标定）。价格对不上就**自动放弃**、退回自动勾选。
+
+2. **状态机点击，每一刀都有效**
+   详情页「立即购票」与票价页「确定」在同一个坐标，纯连点会在两页横跳，
+   把票价页的自动勾选反复重置。2.0 按 Activity 决策这一刀点哪。
+
+3. **时钟**
+   设备时钟比电脑慢 ~700ms。App 自己发的请求带的是系统时间，
+   若大麦校验时间戳就可能被拒。2.0 打开系统「自动确定时间」让设备自己同步，
+   同时仍用「设备时钟 + 偏差补偿」做触发基准。
+
+4. **观测**
+   逐刀记录（毫秒时间戳 + 当前 Activity），出阶段耗时表，
+   下次开抢能直接看出瓶颈在哪一段。
+
+详见 docs/2.0-方案与分析.md
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import uiautomator2 as u2
+
+CST = dt.timezone(dt.timedelta(hours=8))
+
+ACT_DETAIL = ("projectdetail", "ProjectDetail")
+ACT_SKU = ("NcovSkuActivity", "sku", "SeatActivity")
+ACT_ORDER = ("OrderActivity", "order", "newtradeorder")
+ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
+ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
+
+
+# --------------------------------------------------------------------------- #
+# 设备辅助
+# --------------------------------------------------------------------------- #
+
+def _shell(serial: str, cmd: str, timeout: int = 25) -> str:
+    r = subprocess.run(["adb", "-s", serial, "shell", cmd],
+                       capture_output=True, text=True, timeout=timeout, errors="ignore")
+    return (r.stdout or "").strip()
+
+
+def _device_online(serial: str) -> bool:
+    try:
+        r = subprocess.run(["adb", "devices"], capture_output=True, text=True,
+                           timeout=15, errors="ignore")
+        for line in (r.stdout or "").splitlines():
+            if line.strip().startswith(serial):
+                return line.strip().endswith("device")
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _activity(serial: str) -> str:
+    out = _shell(serial, "dumpsys window | grep -m1 mCurrentFocus")
+    m = re.search(r"cn\.damai/(\S+?)}", out)
+    return m.group(1) if m else out
+
+
+def _clock_skew_ms(serial: str) -> int:
+    """设备时钟 - 电脑时钟（毫秒），已补偿 adb 往返。"""
+    t0 = time.time()
+    dev = _shell(serial, "date +%s%3N")
+    t1 = time.time()
+    try:
+        return int(dev) - int((t0 + t1) / 2 * 1000)
+    except ValueError:
+        return 0
+
+
+def _parse_at(at: str) -> dt.datetime:
+    s = at.strip()
+    now = dt.datetime.now(CST)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+                "%m-%d %H:%M:%S", "%m-%d %H:%M"):
+        try:
+            t = dt.datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+        if fmt.startswith("%m"):
+            t = t.replace(year=now.year)
+            if t.timestamp() < now.timestamp() - 5:
+                t = t.replace(year=now.year + 1)
+        return t
+    raise ValueError(f"无法解析开抢时刻: {at!r}")
+
+
+# --------------------------------------------------------------------------- #
+# 2.0 主流程
+# --------------------------------------------------------------------------- #
+
+def run_grab2(
+    at: str,
+    serial: str = "b4ebadca",
+    show: str = "",
+    submit: bool = False,
+    tiers_file: str = "",
+    tier_priority: Optional[List[str]] = None,
+    clock_sync: bool = True,
+    observe: bool = True,
+    lead: float = 0.05,
+    taps: int = 60,
+    tap_interval: float = 0.05,
+    dry_run: bool = False,
+) -> int:
+    if not _device_online(serial):
+        print("✗ 设备不在线，adb devices 看不到它")
+        print("   插好数据线 / adb connect <ip>:5555 / adb reconnect")
+        return 4
+
+    target = _parse_at(at)
+
+    # ---------- 时钟 ----------
+    if clock_sync:
+        # 打开系统自动对时（非 root 唯一能做的），让 App 发出的请求带正确时间戳
+        _shell(serial, "settings put global auto_time 1")
+        _shell(serial, "settings put global auto_time_zone 1")
+        print("已打开系统自动确定时间（消除设备时钟偏差）")
+
+    skew = _clock_skew_ms(serial)
+    print(f"设备时钟偏差 {skew:+d} ms（已换算进触发时刻）")
+
+    # ---------- 就位检查 ----------
+    u = u2.connect(serial)
+    act = _activity(serial)
+    if not any(k.lower() in act.lower() for k in ACT_ANY):
+        print(f"✗ 当前不在大麦的演出页面：{act}")
+        print("   请手动打开到演出首页（详情页）后重跑")
+        return 2
+    where = ("详情页" if any(k.lower() in act.lower() for k in ACT_DETAIL)
+             else "票价页" if any(k.lower() in act.lower() for k in ACT_SKU) else "下单页")
+    print(f"✓ 已就位（{where}）：{act}")
+
+    # ---------- 档位表 & 目标档位 ----------
+    tiers: List[Dict[str, Any]] = []
+    if tiers_file:
+        try:
+            data = json.loads(io.open(tiers_file, encoding="utf-8").read())
+            tiers = data.get("tiers") or []
+            print(f"档位表 {tiers_file} -> "
+                  f"{[t.get('price') or t.get('index') for t in tiers]}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠ 档位表读取失败：{exc}")
+            tiers = []
+
+    pick: Optional[Dict[str, Any]] = None
+    if tiers and tier_priority:
+        # 按价格优先级找第一个在表里的档位
+        by_price = {str(t.get("price") or ""): t for t in tiers}
+        for p in tier_priority:
+            if str(p) in by_price:
+                pick = by_price[str(p)]
+                print(f"主动选档目标：¥{p} @ ({pick['x']},{pick['y']})")
+                break
+        if pick is None:
+            print("⚠ 档位表里没有价格优先级里的档位 -> 退回等大麦自动勾选")
+    elif tiers:
+        print("未给 --tier-priority -> 不主动选档（用预约自动勾选，更慢但更稳）")
+
+    # ---------- 生成设备端脚本 ----------
+    target_dev_ms = int(target.timestamp() * 1000) + skew - int(lead * 1000)
+    LOG = "/data/local/tmp/grab2.log"
+    SH = "/data/local/tmp/grab2.sh"
+    BX, BY = 798, 2613
+    pick_x = pick["x"] if pick else 0
+    pick_y = pick["y"] if pick else 0
+
+    body = f"""#!/system/bin/sh
+T={target_dev_ms}
+while : ; do
+  N=$(date +%s%3N)
+  [ $N -ge $T ] && break
+  D=$((T-N))
+  if [ $D -gt 40 ]; then sleep 0.02; fi
+done
+act() {{
+  dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
+}}
+i=0
+while [ $i -lt {int(taps)} ]; do
+  echo "$(date +%s%3N) tap$i $i" >> {LOG}
+  F=$(act)
+  case "$F" in
+    *OrderActivity*|*newtradeorder*)
+      break
+      ;;
+    *NcovSkuActivity*|*sku*|*SeatActivity*)
+      if [ {pick_x} -gt 0 ]; then
+        input tap {pick_x} {pick_y}
+        sleep 0.25
+      fi
+      input tap {BX} {BY}
+      ;;
+    *)
+      input tap {BX} {BY}
+      ;;
+  esac
+  i=$((i+1))
+  sleep {tap_interval:.3f}
+done
+if act | grep -q 'OrderActivity\\|newtradeorder'; then
+  echo "$(date +%s%3N) reached-order" >> {LOG}
+  sleep 0.12
+"""
+    if submit:
+        body += f"""  echo "$(date +%s%3N) step-submit" >> {LOG}
+  input tap {BX} {BY}
+  j=0
+  while [ $j -lt 3 ]; do
+    echo "$(date +%s%3N) submit$j" >> {LOG}
+    input tap {BX} {BY}
+    j=$((j+1))
+    sleep 0.35
+  done
+"""
+    body += """fi
+echo "$(date +%s%3N) t-end" >> {LOG}
+"""
+
+    print(f"\n开抢时刻 {at}   提前量 {lead:.2f}s   设备端目标 {target_dev_ms}")
+    print(f"坐标: 立即购票/确定/提交 ({BX},{BY})"
+          + (f"   主动选档 ({pick_x},{pick_y})" if pick else "   不主动选档"))
+    if dry_run:
+        print("(dry-run：不下发)")
+        return 0
+
+    local = str(Path(__file__).resolve().parent.parent / "scripts" / "_grab2_device.sh")
+    Path(local).parent.mkdir(parents=True, exist_ok=True)
+    io.open(local, "w", encoding="utf-8", newline="\n").write(body)
+    _shell(serial, f"rm -f {LOG}")
+    subprocess.run(["adb", "-s", serial, "push", local, SH], capture_output=True, timeout=25)
+    _shell(serial, f"chmod 755 {SH}")
+    subprocess.run(["adb", "-s", serial, "shell", f"nohup {SH} >/dev/null 2>&1 &"],
+                   capture_output=True, timeout=10)
+    time.sleep(0.8)
+
+    # 读回校验
+    got = _shell(serial, f"head -3 {SH}")
+    m = re.search(r"^T=(\d+)", got, re.M)
+    if not m or int(m.group(1)) != target_dev_ms:
+        print("✗ 下发校验失败：设备端目标时刻不对")
+        return 3
+    print("✓ 设备端脚本已下发并校验通过"
+          f"（目标 {target_dev_ms}，距触发 {(target_dev_ms - int(_shell(serial, 'date +%s%3N')))/1000:.1f}s）")
+
+    # ---------- 等触发 + 观测 ----------
+    while time.time() < target.timestamp() - 1:
+        time.sleep(0.2)
+        if clock_sync and int(time.time()) % 30 < 1:
+            _shell(serial, "settings put global auto_time 1")
+
+    time.sleep(2.5)
+    log = _shell(serial, f"cat {LOG}")
+    lines = [l for l in log.splitlines() if l.strip()]
+    base = int(target.timestamp() * 1000)
+
+    print("\n===== 2.0 时序 =====")
+    stages = {}
+    for l in lines:
+        p = l.split()
+        if not p or not p[0].isdigit():
+            continue
+        ts = int(p[0])
+        tag = p[1] if len(p) > 1 else ""
+        off = ts - base
+        if tag.startswith("tap"):
+            n = int(tag[3:]) if tag[3:].isdigit() else 0
+            if n < 4 or n % 10 == 0:
+                print(f"  {tag:12s} {off:+7d} ms")
+            stages.setdefault("最后一次点击", off)
+        else:
+            print(f"  ★ {tag:12s} {off:+7d} ms")
+            stages[tag] = off
+    print("\n===== 阶段耗时 =====")
+    if "reached-order" in stages:
+        print(f"  T0 → 进下单页   {stages['reached-order']:+d} ms")
+        if "step-submit" in stages:
+            print(f"  T0 → 点提交     {stages['step-submit']:+d} ms")
+    print(f"  T0 → 最后一次点击 {stages.get('最后一次点击', 0):+d} ms")
+    print(f"\n结束页面: {_activity(serial)}")
+    if not submit:
+        print("（没点「立即提交」—— 未生成订单）")
+    return 0

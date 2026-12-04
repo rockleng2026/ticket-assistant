@@ -671,6 +671,52 @@ def cmd_calibrate(args) -> int:
     return 0
 
 
+def cmd_grab2(args) -> int:
+    """2.0 引擎入口。"""
+    from .manual2 import run_grab2
+
+    prio = []
+    if getattr(args, "tier_priority", ""):
+        prio = [p.strip() for p in args.tier_priority.replace("，", ",").split(",") if p.strip()]
+    return run_grab2(
+        at=args.at,
+        serial=args.serial or "b4ebadca",
+        show=args.show or "",
+        submit=bool(args.submit),
+        tiers_file=getattr(args, "tiers", "") or "",
+        tier_priority=prio,
+        clock_sync=not bool(getattr(args, "no_clock_sync", False)),
+        observe=not bool(getattr(args, "no_observe", False)),
+        lead=float(getattr(args, "lead", 0.05)),
+        taps=int(getattr(args, "taps", 60)),
+        tap_interval=float(getattr(args, "tap_interval", 0.05)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
+def cmd_grab2(args) -> int:
+    """2.0 引擎入口。"""
+    from .manual2 import run_grab2
+
+    prio = []
+    if getattr(args, "tier_priority", ""):
+        prio = [p.strip() for p in args.tier_priority.replace("，", ",").split(",") if p.strip()]
+    return run_grab2(
+        at=args.at,
+        serial=args.serial or "b4ebadca",
+        show=args.show or "",
+        submit=bool(args.submit),
+        tiers_file=getattr(args, "tiers", "") or "",
+        tier_priority=prio,
+        clock_sync=not bool(getattr(args, "no_clock_sync", False)),
+        observe=not bool(getattr(args, "no_observe", False)),
+        lead=float(getattr(args, "lead", 0.05)),
+        taps=int(getattr(args, "taps", 60)),
+        tap_interval=float(getattr(args, "tap_interval", 0.05)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+
+
 def cmd_manual(args) -> int:
     """人工就位 + 到点抢票（只做固定坐标点击，不做导航）。"""
     import datetime as _dt
@@ -927,6 +973,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--serial", default="b4ebadca")
     sp.add_argument("--out", default="tiers.json", help="输出 json 路径")
     sp.set_defaults(func=cmd_calibrate)
+
+    sp = sub.add_parser("grab2", help="2.0 引擎：主动选档 + 状态机点击 + 请求级观测")
+    sp.add_argument("--at", required=True, help="开抢时刻 YYYY-MM-DD HH:MM:SS")
+    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
+    sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
+    sp.add_argument("--tiers", default="", help="档位表 json（gpiao calibrate 产出，需带价格）")
+    sp.add_argument("--tier-priority", default="",
+                    help="价格优先级列表，如 680,780,880；第一个没票换下一个")
+    sp.add_argument("--no-clock-sync", action="store_true", help="不打开系统自动对时")
+    sp.add_argument("--no-observe", action="store_true", help="不记录逐刀时序")
+    sp.add_argument("--lead", type=float, default=0.05, help="提前量秒（默认 0.05）")
+    sp.add_argument("--taps", type=int, default=60, help="最多点多少刀")
+    sp.add_argument("--tap-interval", type=float, default=0.05, help="连点间隔秒")
+    sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
+    sp.set_defaults(func=cmd_grab2)
+
+    sp = sub.add_parser("grab2", help="2.0 引擎：主动选档 + 状态机点击 + 请求级观测")
+    sp.add_argument("--at", required=True, help="开抢时刻 YYYY-MM-DD HH:MM:SS")
+    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
+    sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
+    sp.add_argument("--tiers", default="", help="档位表 json（gpiao calibrate 产出，需带价格）")
+    sp.add_argument("--tier-priority", default="",
+                    help="价格优先级列表，如 680,780,880；第一个没票换下一个")
+    sp.add_argument("--no-clock-sync", action="store_true", help="不打开系统自动对时")
+    sp.add_argument("--no-observe", action="store_true", help="不记录逐刀时序")
+    sp.add_argument("--lead", type=float, default=0.05, help="提前量秒（默认 0.05）")
+    sp.add_argument("--taps", type=int, default=60, help="最多点多少刀")
+    sp.add_argument("--tap-interval", type=float, default=0.05, help="连点间隔秒")
+    sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
+    sp.set_defaults(func=cmd_grab2)
 
     sp = sub.add_parser("manual", help="人工就位 + 到点抢票（只点右下角，不导航）")
     sp.add_argument("--at", help="开抢时刻 YYYY-MM-DD HH:MM:SS")
