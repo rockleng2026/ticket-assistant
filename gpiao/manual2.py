@@ -35,6 +35,7 @@ import json
 import re
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,7 +45,9 @@ CST = dt.timezone(dt.timedelta(hours=8))
 
 ACT_DETAIL = ("projectdetail", "ProjectDetail")
 ACT_SKU = ("NcovSkuActivity", "sku", "SeatActivity")
-ACT_ORDER = ("OrderActivity", "order", "newtradeorder")
+# ★ 只认真正的下单页 DmOrderActivity —— 详情页 activity 含 "newtradeorder"，
+#   早先用 *order* 匹配会把详情页误判成下单页，脚本第 1 刀就 break。
+ACT_ORDER = ("DmOrderActivity", "ultron.view.activity")
 ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
 ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
 
@@ -187,7 +190,9 @@ def run_grab2(
     submit: bool = False,
     tiers_file: str = "",
     tier_priority: Optional[List[str]] = None,
+    tier_index: int = -1,
     clock_sync: bool = True,
+    auto_sellable: bool = False,
     observe: bool = True,
     lead: float = 0.05,
     taps: int = 60,
@@ -235,7 +240,14 @@ def run_grab2(
             tiers = []
 
     pick: Optional[Dict[str, Any]] = None
-    if tiers and tier_priority:
+    if tiers and tier_index >= 0:
+        # 直接指定第几个档位（ll_perform_item 能标出每档坐标；
+        # 「没有缺货登记标签」= 可售）
+        if tier_index < len(tiers):
+            pick = tiers[tier_index]
+            print(f"指定档位 #{tier_index} @ ({pick['x']},{pick['y']})  "
+                  f"tag={pick.get('tag')!r}")
+    elif tiers and tier_priority:
         # 按价格优先级找第一个在表里的档位
         by_price = {str(t.get("price") or ""): t for t in tiers}
         for p in tier_priority:
@@ -245,8 +257,14 @@ def run_grab2(
                 break
         if pick is None:
             print("⚠ 档位表里没有价格优先级里的档位 -> 退回等大麦自动勾选")
+    elif tiers and auto_sellable:
+        for t in tiers:
+            if t.get("sellable", True) and not t.get("tag"):
+                pick = t
+                print(f"自动选可售档位 #{t.get('index')} @ ({pick['x']},{pick['y']})")
+                break
     elif tiers:
-        print("未给 --tier-priority -> 不主动选档（用预约自动勾选，更慢但更稳）")
+        print("未给 --tier-priority/--tier-index -> 不主动选档（用预约自动勾选，更慢但更稳）")
 
     # ---------- 生成设备端脚本 ----------
     target_dev_ms = int(target.timestamp() * 1000) + skew - int(lead * 1000)
@@ -268,17 +286,23 @@ act() {{
   dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
 }}
 i=0
+PICKED=0
 while [ $i -lt {int(taps)} ]; do
   echo "$(date +%s%3N) tap$i $i" >> {LOG}
   F=$(act)
   case "$F" in
-    *OrderActivity*|*newtradeorder*)
+    *DmOrderActivity*|*ultron.view.activity*)
       break
       ;;
     *NcovSkuActivity*|*sku*|*SeatActivity*)
-      if [ {pick_x} -gt 0 ]; then
+      # 进票价页后，**连点几次**目标档位：
+      #   刚进页面时票档卡片可能还没渲染完，点一次会点空；
+      #   连续多点几次就能覆盖「渲染完成的那一刻」。
+      if [ {pick_x} -gt 0 ] && [ $PICKED -lt 3 ]; then
+        echo "$(date +%s%3N) pick-tier$PICKED" >> {LOG}
         input tap {pick_x} {pick_y}
-        sleep 0.25
+        PICKED=$((PICKED+1))
+        sleep 0.30
       fi
       input tap {BX} {BY}
       ;;
@@ -289,7 +313,7 @@ while [ $i -lt {int(taps)} ]; do
   i=$((i+1))
   sleep {tap_interval:.3f}
 done
-if act | grep -q 'OrderActivity\\|newtradeorder'; then
+if act | grep -q 'DmOrderActivity\\|ultron.view.activity'; then
   echo "$(date +%s%3N) reached-order" >> {LOG}
   sleep 0.12
 """

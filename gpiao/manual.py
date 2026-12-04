@@ -38,7 +38,9 @@ from .device import Device
 
 ACT_DETAIL = ("projectdetail", "ProjectDetail")   # 演出详情页
 ACT_SKU = ("NcovSkuActivity", "sku")               # 票价页
-ACT_ORDER = ("OrderActivity", "newtradeorder")     # 下单页
+# ★ 只认真正的下单页 DmOrderActivity（详情页 activity 含 "newtradeorder"，
+#   早先用 *order* 匹配会把详情页误判成下单页 -> 脚本第 1 刀就 break）
+ACT_ORDER = ("DmOrderActivity", "ultron.view.activity")
 # 连点模式下，这三个页面的右下角都是「主按钮」，从哪个页面开始都能接着点
 ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
 
@@ -321,7 +323,7 @@ def run_manual_grab(
         # 判断当前是否已在下单页
         "isorder() {",
         "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-        '  case "$F" in *OrderActivity*|*order*) return 0;; esac',
+        '  case "$F" in *DmOrderActivity*|*ultron.view.activity*) return 0;; esac',
         "  return 1",
         "}",
     ]
@@ -369,7 +371,7 @@ def run_manual_grab(
             f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
             "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
             '  case "$F" in',
-            "    *OrderActivity*|*order*)",
+            "    *DmOrderActivity*|*ultron.view.activity*)",
             "      break",
             "      ;;",
             "    *NcovSkuActivity*|*sku*|*SeatActivity*)",

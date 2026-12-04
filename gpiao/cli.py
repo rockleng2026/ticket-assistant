@@ -662,6 +662,25 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_tiers(args) -> int:
+    """列出票价页每一档：序号、坐标、是否可售。"""
+    import io as _io
+    import json as _json
+
+    from .calibrate import list_tiers
+
+    data = list_tiers(serial=args.serial, do_scroll=args.scroll_top)
+    print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}")
+    for t in data["tiers"]:
+        mark = "可售" if t["sellable"] else (t["tag"] or "?")
+        print(f"  #{t['index']}  点({t['x']},{t['y']})   {mark}")
+    if args.out:
+        _io.open(args.out, "w", encoding="utf-8", newline="\n").write(
+            _json.dumps(data, ensure_ascii=False, indent=2))
+        print(f"已保存 -> {args.out}")
+    return 0
+
+
 def cmd_calibrate(args) -> int:
     """标定票价页各档位的坐标与价格。"""
     from .calibrate import calibrate, save
@@ -685,6 +704,8 @@ def cmd_grab2(args) -> int:
         submit=bool(args.submit),
         tiers_file=getattr(args, "tiers", "") or "",
         tier_priority=prio,
+        tier_index=int(getattr(args, "tier_index", -1)),
+        auto_sellable=bool(getattr(args, "auto_sellable", False)),
         clock_sync=not bool(getattr(args, "no_clock_sync", False)),
         observe=not bool(getattr(args, "no_observe", False)),
         lead=float(getattr(args, "lead", 0.05)),
@@ -946,6 +967,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_run)
 
 
+    sp = sub.add_parser("tiers", help="列出票价页每一档的坐标/可售状态（不滚动，保持刚进页面的状态）")
+    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--out", default="", help="顺便存成 json")
+    sp.add_argument("--scroll-top", action="store_true", help="先滚到顶部再读（会改变坐标基准）")
+    sp.set_defaults(func=cmd_tiers)
+
     sp = sub.add_parser("calibrate", help="标定票价页各档位的坐标（票价页上跑）")
     sp.add_argument("--serial", default="b4ebadca")
     sp.add_argument("--out", default="tiers.json", help="输出 json 路径")
@@ -956,7 +983,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--serial", default="b4ebadca")
     sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
     sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
-    sp.add_argument("--tiers", default="", help="档位表 json（gpiao calibrate 产出，需带价格）")
+    sp.add_argument("--tiers", default="", help="档位表 json（gpiao tiers / calibrate 产出）")
+    sp.add_argument("--tier-index", type=int, default=-1,
+                    help="直接指定第几个档位（-1 = 不指定）")
+    sp.add_argument("--auto-sellable", action="store_true",
+                    help="自动选第一个「无缺货登记标签」的档位")
     sp.add_argument("--tier-priority", default="",
                     help="价格优先级列表，如 680,780,880；第一个没票换下一个")
     sp.add_argument("--no-clock-sync", action="store_true", help="不打开系统自动对时")
