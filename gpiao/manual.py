@@ -212,7 +212,7 @@ def run_manual_grab(
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
     no_wait: bool = False,
-    lead: float = 0.10,
+    lead: float = 0.05,
     refresh_before_confirm: bool = True,
     retry_on_limit: bool = True,
     retry_window: float = 20.0,
