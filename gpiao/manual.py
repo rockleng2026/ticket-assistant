@@ -351,17 +351,35 @@ def run_manual_grab(
         body += ["fi"]
     else:
         # ---------- 纯连点：一个坐标一路点到底 ----------
+        # ★ 分段式：按当前 Activity 决定这一刀该点什么。
+        #
+        #   纯连点的致命缺陷：详情页的「立即购票」和票价页的「确定」
+        #   在**同一个坐标**，连点会在两页之间反复横跳，每跳一次
+        #   票价页的自动勾选就被重置 -> 「确定」一直无效，
+        #   直到某一刀恰好撞上「勾选已完成 + 页面正停在票价页」才进单
+        #   （2026-12-04 汪苏泷实测：进单时刻 +2530ms，就是这么撞上的）。
+        #
+        #   改成看 Activity 决策：
+        #     在票价页 -> 点「确定」（密集，勾选一完成立刻命中）
+        #     在详情页 -> 点「立即购票」（重新进票价页）
+        #     在下单页 -> 跳出，进入提交阶段
         body += [
             "i=0",
             "while [ $i -lt %d ]; do" % int(taps),
             f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
-            f"  input tap {bx} {by}",
-            "  i=$((i+1))",
-            "  if [ $((i % 4)) -eq 0 ]; then",
-            "    if isorder; then",
+            "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+            '  case "$F" in',
+            "    *OrderActivity*|*order*)",
             "      break",
-            "    fi",
-            "  fi",
+            "      ;;",
+            "    *NcovSkuActivity*|*sku*|*SeatActivity*)",
+            f"      input tap {bx} {by}",
+            "      ;;",
+            "    *)",
+            f"      input tap {bx} {by}",
+            "      ;;",
+            "  esac",
+            "  i=$((i+1))",
             f"  sleep {tap_interval:.3f}",
             "done",
         ]
@@ -397,11 +415,11 @@ def run_manual_grab(
             f'  echo "$(date +%s%3N) step-submit" >> {log_path}',
             f"  input tap {bx} {by}",
             "  j=0",
-            "  while [ $j -lt 8 ]; do",
+            "  while [ $j -lt 3 ]; do",
             f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
             f"    input tap {bx} {by}",
             "    j=$((j+1))",
-            "    sleep 0.15",
+            "    sleep 0.35",
             "  done",
         ]
     body += ["fi"]
