@@ -707,7 +707,7 @@ def cmd_manual(args) -> int:
         wait_ready=float(args.wait_ready),
         dry_run=bool(getattr(args, "dry_run", False)),
         taps=int(getattr(args, "taps", 20)),
-        tap_interval=float(getattr(args, "tap_interval", 0.15)),
+        tap_interval=float(getattr(args, "tap_interval", 0.05)),
         args_tiers_file=getattr(args, "tiers", "") or "",
         no_wait=bool(getattr(args, "no_wait", False)),
         lead=float(getattr(args, "lead", 0.10)),
@@ -940,8 +940,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wait-ready", type=float, default=0.0, help="不在详情页时等人手动就位的秒数")
     sp.add_argument("--taps", type=int, default=20,
                     help="对右下角连点多少次（覆盖立即购票/确定/立即提交）")
-    sp.add_argument("--tap-interval", type=float, default=0.10,
-                    help="连点间隔秒（页面没渲染好就多点一会儿）")
+    sp.add_argument("--tap-interval", type=float, default=0.05,
+                    help="连点间隔秒（设备端 input 启动约 30ms，实际每刀约 80ms）")
     sp.add_argument("--check", action="store_true",
                     help="只检查设备端脚本是否就位 + 打印连点日志（不需要电脑守着）")
     sp.add_argument("--no-wait", action="store_true",
