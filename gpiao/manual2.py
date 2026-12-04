@@ -106,6 +106,77 @@ def _parse_at(at: str) -> dt.datetime:
 
 
 # --------------------------------------------------------------------------- #
+# 连接观测：每次 HTTPS 请求 = 一条新 TCP 连接（keep-alive 会复用，所以是下界）
+# --------------------------------------------------------------------------- #
+
+class ConnWatcher:
+    """采样 /proc/net/tcp 里到 :443 的连接数变化。"""
+
+    def __init__(self, serial: str):
+        self.serial = serial
+        self.samples: List[Tuple[float, int]] = []
+
+    @staticmethod
+    def _hex_ip(h: str, v6: bool = False) -> str:
+        try:
+            b = bytes.fromhex(h)
+            if v6:
+                b = b[-4:] if len(b) >= 4 else b
+            return ".".join(str(x) for x in reversed(b))
+        except Exception:  # noqa: BLE001
+            return h
+
+    def _count(self) -> Counter:
+        out: Counter = Counter()
+        for path, v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
+            try:
+                txt = _shell(self.serial, f"cat {path}")
+            except Exception:  # noqa: BLE001
+                continue
+            for line in txt.splitlines()[1:]:
+                f = line.split()
+                if len(f) < 4:
+                    continue
+                rem = f[2]
+                if ":" not in rem:
+                    continue
+                rhost, rport = rem.split(":")
+                try:
+                    port = int(rport, 16)
+                except ValueError:
+                    continue
+                if port != 443:
+                    continue
+                out[self._hex_ip(rhost, v6)] += 1
+        return out
+
+    def run(self, stop_at: float, interval: float = 0.25) -> None:
+        prev = self._count()
+        while time.time() < stop_at:
+            time.sleep(interval)
+            cur = self._count()
+            new = sum(max(0, n - prev.get(ip, 0)) for ip, n in cur.items())
+            self.samples.append((time.time(), new))
+            prev = cur
+
+    def report(self, base: Optional[float]) -> str:
+        if not self.samples:
+            return "  (没有采样到连接变化)"
+        buckets: Counter = Counter()
+        for ts, new in self.samples:
+            off = (ts - base) if base else (ts - self.samples[0][0])
+            buckets[int(round(off * 2) / 2)] += new
+        lines = []
+        for b in sorted(buckets):
+            if base and not (-2 <= b <= 12):
+                continue
+            lines.append(f"    {b:+7.2f}s  {buckets[b]:4d} 条  {'#' * min(buckets[b], 40)}")
+        total = sum(buckets.values())
+        head = f"  开抢前后新建的 :443 连接（每个 HTTPS 请求至少一条；keep-alive 会复用，故为下界）"
+        return head + "\n" + ("\n".join(lines) if lines else "    (无)") + f"\n    采样期合计 {total} 条"
+
+
+# --------------------------------------------------------------------------- #
 # 2.0 主流程
 # --------------------------------------------------------------------------- #
 
@@ -264,12 +335,20 @@ echo "$(date +%s%3N) t-end" >> {LOG}
           f"（目标 {target_dev_ms}，距触发 {(target_dev_ms - int(_shell(serial, 'date +%s%3N')))/1000:.1f}s）")
 
     # ---------- 等触发 + 观测 ----------
+    watcher = ConnWatcher(serial) if observe else None
+    th = None
+    if watcher is not None:
+        import threading
+
+        th = threading.Thread(target=watcher.run, args=(time.time() + 25,), daemon=True)
+        th.start()
+
     while time.time() < target.timestamp() - 1:
         time.sleep(0.2)
         if clock_sync and int(time.time()) % 30 < 1:
             _shell(serial, "settings put global auto_time 1")
 
-    time.sleep(2.5)
+    time.sleep(12)
     log = _shell(serial, f"cat {LOG}")
     lines = [l for l in log.splitlines() if l.strip()]
     base = int(target.timestamp() * 1000)
@@ -298,6 +377,9 @@ echo "$(date +%s%3N) t-end" >> {LOG}
             print(f"  T0 → 点提交     {stages['step-submit']:+d} ms")
     print(f"  T0 → 最后一次点击 {stages.get('最后一次点击', 0):+d} ms")
     print(f"\n结束页面: {_activity(serial)}")
+    if observe and watcher is not None:
+        print("\n===== 请求观测 =====")
+        print(watcher.report(base))
     if not submit:
         print("（没点「立即提交」—— 未生成订单）")
     return 0
