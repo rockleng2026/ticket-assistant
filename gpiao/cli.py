@@ -706,6 +706,8 @@ def cmd_grab2(args) -> int:
         tier_priority=prio,
         tier_index=int(getattr(args, "tier_index", -1)),
         auto_sellable=bool(getattr(args, "auto_sellable", False)),
+        retry_on_limit=not bool(getattr(args, "no_retry", False)),
+        retry_window=float(getattr(args, "retry_window", 20.0)),
         clock_sync=not bool(getattr(args, "no_clock_sync", False)),
         observe=not bool(getattr(args, "no_observe", False)),
         lead=float(getattr(args, "lead", 0.05)),
@@ -992,6 +994,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="价格优先级列表，如 680,780,880；第一个没票换下一个")
     sp.add_argument("--no-clock-sync", action="store_true", help="不打开系统自动对时")
     sp.add_argument("--no-observe", action="store_true", help="不记录逐刀时序")
+    sp.add_argument("--no-retry", action="store_true", help="不做限流重试（需 PC 在场）")
+    sp.add_argument("--retry-window", type=float, default=20.0, help="限流重试窗口秒")
     sp.add_argument("--lead", type=float, default=0.05, help="提前量秒（默认 0.05）")
     sp.add_argument("--taps", type=int, default=60, help="最多点多少刀")
     sp.add_argument("--tap-interval", type=float, default=0.05, help="连点间隔秒")

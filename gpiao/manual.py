@@ -415,12 +415,29 @@ def run_manual_grab(
     body += [
         f'  echo "$(date +%s%3N) submit-phase" >> {log_path}',
         "  j=0",
-        "  while [ $j -lt 8 ]; do",
+        "  while [ $j -lt 3 ]; do",
         f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
         f"    input tap {bx} {by}",
         "    j=$((j+1))",
-        "    sleep 0.30",
+        "    sleep 0.22",
         "  done",
+        # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
+        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+        '  case "$F" in',
+        "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
+        f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
+        "      ;;",
+        "    *)",
+        f'      echo "$(date +%s%3N) submit-retry" >> {log_path}',
+        "      j=0",
+        "      while [ $j -lt 5 ]; do",
+        f'        echo "$(date +%s%3N) submit$j" >> {log_path}',
+        f"        input tap {bx} {by}",
+        "        j=$((j+1))",
+        "        sleep 0.25",
+        "      done",
+        "      ;;",
+        "  esac",
     ]
     body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
 

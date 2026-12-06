@@ -191,6 +191,8 @@ def run_grab2(
     tiers_file: str = "",
     tier_priority: Optional[List[str]] = None,
     tier_index: int = -1,
+    retry_on_limit: bool = True,
+    retry_window: float = 20.0,
     clock_sync: bool = True,
     auto_sellable: bool = False,
     observe: bool = True,
@@ -331,13 +333,33 @@ done
 #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交。
 #   （2026-12-06 实测：进单了但卡在 activity 判断里，压根没提交。）
 echo "$(date +%s%3N) submit-phase" >> {LOG}
+# 先点 3 次（覆盖瞬时失败），间隔要短
 j=0
-while [ $j -lt 8 ]; do
+while [ $j -lt 3 ]; do
   echo "$(date +%s%3N) submit$j" >> {LOG}
   input tap {BX} {BY}
   j=$((j+1))
-  sleep 0.30
+  sleep 0.22
 done
+# ★ 收手检查：订单一旦生成，大麦会跳到支付页，
+#   继续点就会落在支付页上（万一点到「取消订单」这单就没了）。
+#   所以先看页面：已经离开下单页就收手；还在下单页说明提交失败，再补几刀。
+F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)
+case "$F" in
+  *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*|*tradeorder*)
+    echo "$(date +%s%3N) submitted-stop" >> {LOG}
+    ;;
+  *)
+    echo "$(date +%s%3N) submit-retry" >> {LOG}
+    j=0
+    while [ $j -lt 5 ]; do
+      echo "$(date +%s%3N) submit$j" >> {LOG}
+      input tap {BX} {BY}
+      j=$((j+1))
+      sleep 0.25
+    done
+    ;;
+esac
 echo "$(date +%s%3N) t-end" >> {LOG}
 """
 
@@ -366,6 +388,57 @@ echo "$(date +%s%3N) t-end" >> {LOG}
         return 3
     print("✓ 设备端脚本已下发并校验通过"
           f"（目标 {target_dev_ms}，距触发 {(target_dev_ms - int(_shell(serial, 'date +%s%3N')))/1000:.1f}s）")
+
+    # ---------- 限流重试（2.0 补上：1.0 有，2.0 之前漏了）----------
+    # 大麦限流会弹「抢票人数太多啦，继续尝试别放弃」：
+    #   * **不要点「继续尝试」**（点了会退回详情页 = 丢掉排队位置）
+    #   * 正确做法：留在原地继续点；被弹回详情页就再点一次「立即购票」重新排队
+    if retry_on_limit and not dry_run:
+        import threading
+
+        def _retry_loop():
+            wait_to = target.timestamp() - 0.15
+            while time.time() < wait_to:
+                time.sleep(0.1)
+            print(f"\n(限流重试已开，{time.strftime('%H:%M:%S')} 起盯，"
+                  f"窗口 {retry_window:.0f}s)")
+            end = time.time() + float(retry_window)
+            last_act = ""
+            while time.time() < end:
+                time.sleep(0.22)
+                try:
+                    cur = _activity(serial)
+                except Exception:  # noqa: BLE001
+                    continue
+                # 1) 弹窗挡路 -> 点掉它（但别点「继续尝试」）
+                try:
+                    if u2.connect(serial).textContains("抢票人数").exists:
+                        print(f"  [{time.strftime('%H:%M:%S')}] 限流弹窗 -> 点掉")
+                        for t in ("知道了", "我知道了", "确认并知晓"):
+                            try:
+                                n = u2.connect(serial).textContains(t)
+                                if n.exists:
+                                    n.click()
+                                    break
+                            except Exception:  # noqa: BLE001
+                                pass
+                        time.sleep(0.4)
+                except Exception:  # noqa: BLE001
+                    pass
+                if cur == last_act:
+                    continue
+                last_act = cur
+                if any(k.lower() in cur.lower() for k in ACT_DETAIL):
+                    print(f"  [{time.strftime('%H:%M:%S')}] 回到详情页 -> 重新点「立即购票」")
+                    try:
+                        Device.connect(serial=serial).tap(bx, by)
+                    except Exception:  # noqa: BLE001
+                        pass
+                elif any(k.lower() in cur.lower() for k in ACT_ORDER):
+                    print(f"  [{time.strftime('%H:%M:%S')}] 到达下单页")
+                    return
+
+        threading.Thread(target=_retry_loop, daemon=True).start()
 
     # ---------- 等触发 + 观测 ----------
     watcher = ConnWatcher(serial) if observe else None
