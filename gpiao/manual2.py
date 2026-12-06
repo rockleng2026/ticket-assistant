@@ -247,6 +247,13 @@ def run_grab2(
             pick = tiers[tier_index]
             print(f"指定档位 #{tier_index} @ ({pick['x']},{pick['y']})  "
                   f"tag={pick.get('tag')!r}")
+            if pick.get("tag") and "缺货" in str(pick.get("tag")):
+                print(f"⚠ 第 {tier_index} 档标着「{pick.get('tag')}」，"
+                      f"点了也点不动（会白费三刀）")
+                print(f"   可售的档位: "
+                      f"{[t.get('index') for t in tiers if not t.get('tag')]}")
+        else:
+            print(f"⚠ 档位表只有 {len(tiers)} 档，没有第 {tier_index} 档")
     elif tiers and tier_priority:
         # 按价格优先级找第一个在表里的档位
         by_price = {str(t.get("price") or ""): t for t in tiers}
