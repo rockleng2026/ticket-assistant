@@ -322,7 +322,10 @@ def run_manual_grab(
         "done",
         # 判断当前是否已在下单页
         "isorder() {",
-        "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+        # ★ 必须加 timeout：dumpsys window 在有弹窗/多窗口时会卡住，
+        #   脚本卡在 F=$(isorder) 就永远走不到提交段
+        #   （2026-12-06 实测：已经进单了，但卡在判断里，压根没提交）。
+        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
         '  case "$F" in *DmOrderActivity*|*ultron.view.activity*) return 0;; esac',
         "  return 1",
         "}",
@@ -403,28 +406,22 @@ def run_manual_grab(
                 "fi",
             ]
 
-    # ---------- 到了下单页：提交 or 收手 ----------
+    # ---------- 提交段：无条件连点 ----------
+    # ★ 不要判断当前在哪一页：
+    #   在票价页 -> 点的是「确定」-> 进下单页 -> 后续点击自动落到「立即提交」
+    #   在下单页 -> 点的是「立即提交」
+    #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交
+    #   （2026-12-06 实测：进单了但卡在判断里，压根没提交）。
     body += [
-        "if isorder; then",
-        f'  echo "$(date +%s%3N) reached-order" >> {log_path}',
+        f'  echo "$(date +%s%3N) submit-phase" >> {log_path}',
+        "  j=0",
+        "  while [ $j -lt 8 ]; do",
+        f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
+        f"    input tap {bx} {by}",
+        "    j=$((j+1))",
+        "    sleep 0.30",
+        "  done",
     ]
-    if submit:
-        body += [
-            # ★ 不要等！进到下单页就立刻提交。
-            #   等 0.7s 足以让票被别人抢走（2026-12-04 刘若英就是这么丢的：
-            #   T0+7.1s 进的单、7.9s 才提交，提交时票已售罄）。
-            "  sleep 0.12",
-            f'  echo "$(date +%s%3N) step-submit" >> {log_path}',
-            f"  input tap {bx} {by}",
-            "  j=0",
-            "  while [ $j -lt 3 ]; do",
-            f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
-            f"    input tap {bx} {by}",
-            "    j=$((j+1))",
-            "    sleep 0.35",
-            "  done",
-        ]
-    body += ["fi"]
     body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
