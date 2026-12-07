@@ -43,6 +43,20 @@ import uiautomator2 as u2
 
 CST = dt.timezone(dt.timedelta(hours=8))
 
+# 设备端脚本的**兼容层**：老设备（Mate 9 / Android 6~7 的 toybox 0.7.x）
+#   * date 不支持 %3N（毫秒）-> 退回秒级（开抢是整点，秒级够用）
+#   * 没有 timeout 命令 -> 用「后台跑 + 1 秒后 kill」兜底
+COMPAT_SNIPPET = """
+# ---- 兼容层：老设备（toybox 0.7.x）没有 %3N、也没有 timeout ----
+now_ms() {
+  V=$(date +%s%3N 2>/dev/null)
+  case "$V" in
+    ''|*[!0-9]*) echo $(( $(date +%s) * 1000 )) ;;
+    *) echo $V ;;
+  esac
+}
+"""
+
 ACT_DETAIL = ("projectdetail", "ProjectDetail")
 ACT_SKU = ("NcovSkuActivity", "sku", "SeatActivity")
 # ★ 只认真正的下单页 DmOrderActivity —— 详情页 activity 含 "newtradeorder"，
@@ -285,8 +299,10 @@ def run_grab2(
 
     body = f"""#!/system/bin/sh
 T={target_dev_ms}
-while : ; do
-  N=$(date +%s%3N)
+"""
+    body += COMPAT_SNIPPET
+    body += f"""while : ; do
+  N=$(now_ms)
   [ $N -ge $T ] && break
   D=$((T-N))
   if [ $D -gt 40 ]; then sleep 0.02; fi
@@ -294,12 +310,20 @@ done
 act() {{
   # ★ 必须加 timeout：dumpsys window 在有弹窗/多窗口时会**卡住**，
   #   脚本卡在 F=$(act) 就永远走不到提交段（2026-12-06 实测：进单了但没提交）。
-  timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
+  #   老设备（Mate 9 / Android 6~7 的 toybox）没有 timeout，用后台+kill 兜底。
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
+  else
+    dumpsys window 2>/dev/null | grep -m1 mCurrentFocus &
+    P=$!
+    ( sleep 1; kill $P 2>/dev/null ) &
+    wait $P 2>/dev/null
+  fi
 }}
 i=0
 PICKED=0
 while [ $i -lt {int(taps)} ]; do
-  echo "$(date +%s%3N) tap$i $i" >> {LOG}
+  echo "$(now_ms) tap$i $i" >> {LOG}
   F=""
   if [ $((i % 3)) -eq 0 ]; then
     F=$(act)

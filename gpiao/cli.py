@@ -681,6 +681,32 @@ def cmd_tiers(args) -> int:
     return 0
 
 
+def cmd_scale(args) -> int:
+    """把在参考设备上标定的坐标换算到当前设备（按分辨率比例）。
+
+    例：在 1264x2780 的机器上标定出 (798,2613)，
+        换算到 1080x1920 -> (681, 1804)。
+
+    ⚠ 比例换算只是**近似**：不同机型的系统栏/导航栏高度不同，
+       最终仍建议在目标设备上用 `gpiao tiers` / `gpiao inspect` 实测一遍。
+    """
+    ref_w, ref_h = 1264, 2780
+    items = []
+    for part in args.coords.replace("|", ";").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        x, y = (int(v) for v in part.split(","))
+        nx = int(round(x * args.width / ref_w))
+        ny = int(round(y * args.height / ref_h))
+        items.append((x, y, nx, ny))
+        print(f"  ({x},{y}) -> ({nx},{ny})")
+    if args.out:
+        io.open(args.out, "w", encoding="utf-8", newline="\n").write(
+            "\n".join(f"{nx},{ny}" for _, _, nx, ny in items))
+        print(f"已保存 -> {args.out}")
+
+
 def cmd_calibrate(args) -> int:
     """标定票价页各档位的坐标与价格。"""
     from .calibrate import calibrate, save
@@ -974,6 +1000,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", default="", help="顺便存成 json")
     sp.add_argument("--scroll-top", action="store_true", help="先滚到顶部再读（会改变坐标基准）")
     sp.set_defaults(func=cmd_tiers)
+
+    sp = sub.add_parser("scale", help="把坐标按分辨率比例换算到另一台设备")
+    sp.add_argument("--coords", required=True, help="如 '798,2613' 或 '798,2613;94,2293'")
+    sp.add_argument("--width", type=int, required=True)
+    sp.add_argument("--height", type=int, required=True)
+    sp.add_argument("--out", default="")
+    sp.set_defaults(func=cmd_scale)
 
     sp = sub.add_parser("calibrate", help="标定票价页各档位的坐标（票价页上跑）")
     sp.add_argument("--serial", default="b4ebadca")
