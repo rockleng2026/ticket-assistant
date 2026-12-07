@@ -56,8 +56,20 @@ def test_tier_mode_is_state_machine_not_pipeline():
 
 
 def test_tier_mode_tries_confirm_before_tier():
-    """先点一次「确定」吃大麦自动勾选的红利，再点档位。"""
-    s = _gen(TIERS)
+    """★ 指定单档时**不能**先点「确定」。
+
+    大麦「去设置」里预约的是哪个档，「确定」就会用那个档 ——
+    而用户要的是 --tier-index 指定的那一档。
+    2026-12-07 22:30 实测：Mate30 进了 ¥880（预约的档）而不是指定的第 3 档。
+    """
+    s = _gen([TIERS[3]])          # 单档
+    assert "confirm-auto" not in s, "单档模式不该先吃自动勾选的红利"
+    assert "tier-$TX-$TY" in s
+
+
+def test_ladder_mode_still_tries_auto_confirm():
+    """阶梯式（多档降级）保留「先吃自动勾选红利」。"""
+    s = _gen(TIERS)                # 多档
     assert "confirm-auto" in s
     assert s.index("confirm-auto") < s.index("tier-$TX-$TY")
 

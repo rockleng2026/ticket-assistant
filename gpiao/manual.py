@@ -345,9 +345,14 @@ def run_manual_grab(
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
 
-
     Path(local).parent.mkdir(parents=True, exist_ok=True)
     io.open(local, "w", encoding="utf-8", newline="\n").write("\n".join(body) + "\n")
+    # ★ 先杀掉**旧脚本进程**再下发。
+    #   重复部署（改了时间/档位后重跑）时旧进程还在跑，
+    #   两个脚本同时点 -> 日志交错、t-end 出现多次（2026-12-07 实测）。
+    subprocess.run(["adb", "-s", serial, "shell", "pkill -f manual-grab.sh"],
+                   capture_output=True, timeout=15, check=False)
+    time.sleep(0.4)
     subprocess.run(["adb", "-s", serial, "shell", f"rm -f {log_path}"],
                    capture_output=True, timeout=15, check=False)
     subprocess.run(["adb", "-s", serial, "push", local, script_path],
@@ -589,6 +594,9 @@ def build_device_script(
         # ★ 至少 5 轮 —— 实测「详情页->票价页」要 500~2500ms，
         #   2~3 轮可能全点空（2026-12-07 Mate30 就是 3 轮全空）。
         per_tier = max(5, int(round(20.0 / max(len(tiers), 1))))
+        # 只有**阶梯式**（多档）才先吃自动勾选的红利：
+        #   指定单档时先点确定 = 用「去设置」里预约的档，不是用户要的那档。
+        ladder = len(tiers) > 1
         body += [
             f'echo "$(date +%s%3N) step-buy" >> {log_path}',
             f"input tap {bx} {by}",
@@ -607,21 +615,30 @@ def build_device_script(
             f'        echo "$(date +%s%3N) reached-order" >> {log_path}',
             "        break",
             "        ;;",
-            # 在票价页：先点一次「确定」吃大麦自动勾选的红利
-            #（预约配对了的话这一下就成了，根本不用点档位）
+            # 在票价页：先点目标档位，再点「确定」
+            # ★ 2026-12-07 修：**不要先点「确定」吃自动勾选的红利**。
+            #   大麦「去设置」里预约的是哪个档，「确定」就会用那个档 ——
+            #   而用户要的是 --tier-index 指定的那一档。
+            #   22:30 实测：Mate30 进了 ¥880（预约的档）而不是指定的第 3 档。
+            #   （RMX5090 进了正确的 ¥680，只是因为它预约的档恰好不可售。）
+            #   只有**阶梯式**（多档降级）才先吃红利 —— 那时第一档本来就该试自动勾选。
             "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
-            f'        echo "$(date +%s%3N) confirm-auto r$R" >> {log_path}',
-            f"        input tap {bx} {by}",
-            "        sleep 0.16",
-            # 没进单 -> 再点目标档位 + 再点确定
-            "        F=$(act)",
-            '        case "$F" in',
-            "          *DmOrderActivity*|*ultron.view.activity*)",
-            "            ORDERED=1",
-            f'            echo "$(date +%s%3N) reached-order r$R" >> {log_path}',
-            "            break",
-            "            ;;",
-            "        esac",
+        ]
+        if ladder:
+            body += [
+                f'        echo "$(date +%s%3N) confirm-auto r$R" >> {log_path}',
+                f"        input tap {bx} {by}",
+                "        sleep 0.16",
+                "        F=$(act)",
+                '        case "$F" in',
+                "          *DmOrderActivity*|*ultron.view.activity*)",
+                "            ORDERED=1",
+                f'            echo "$(date +%s%3N) reached-order r$R" >> {log_path}',
+                "            break",
+                "            ;;",
+                "        esac",
+            ]
+        body += [
             f'        echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
             f"        input tap $TX $TY",
             "        sleep 0.24",

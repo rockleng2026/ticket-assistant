@@ -471,6 +471,10 @@ esac
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_grab2_device.sh")
     Path(local).parent.mkdir(parents=True, exist_ok=True)
     io.open(local, "w", encoding="utf-8", newline="\n").write(body)
+    # ★ 先杀掉旧脚本进程（重复部署时旧进程还在跑 -> 两个脚本同时点，
+    #   日志交错、t-end 出现多次 —— 2026-12-07 实测）
+    _shell(serial, "pkill -f grab2.sh")
+    time.sleep(0.4)
     _shell(serial, f"rm -f {LOG}")
     subprocess.run(["adb", "-s", serial, "push", local, SH], capture_output=True, timeout=25)
     _shell(serial, f"chmod 755 {SH}")
