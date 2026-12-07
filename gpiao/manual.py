@@ -543,6 +543,84 @@ def run_manual_grab(
 #   连点会跨过「立即提交」—— 所以脚本自己盯一下当前 Activity：
 #   到了下单页，没开 --submit 就收手（停在提交前）；
 #   开了 --submit 就继续点，命中「立即提交」。
+def _device_tier_coord_cmd(index: int, axis: str = "x") -> str:
+    """生成设备端 shell 命令：取**当前**票价页第 index 个票档卡的实时中心坐标。
+
+    为什么要在设备端实时取：
+        标定是**开抢前**做的，开抢后大麦会重排票价页（档位卡片高度、
+        顺序、标签都可能变）-> 标定的坐标就偏了。
+        2026-12-07 23:21 实测：两台都点到 7 轮都没进单，
+        就是因为坐标偏了（底部 ¥0、「确定」是灰的）。
+
+    实现（纯 shell，全部用 cut 切分 —— **不用 sed 正则**，多层转义必炸）：
+        uiautomator dump -> 文件
+        sed -n '/tv_price_name/,$p'  取从「票档」标题开始的全部
+            （票档区的卡在标题之后，场次区的在之前 -> 天然排除场次区）
+        grep -o 取出每个 ll_perform_item 的 bounds 片段
+        sed -n 'N p'  取第 N 个
+        cut -d'[' -f2/-f3  + cut -d',' -f1/-f2  切出 x1/y1/x2/y2
+
+    ⚠ uiautomator dump 要 1~2 秒，所以**只在进票价页时做一次**。
+    """
+    dump = "uiautomator dump /data/local/tmp/gpiao-tiers.xml >/dev/null 2>&1; "
+    # 从票档标题之后开始，取第 index+2 个 ll_perform_item 的 bounds 片段
+    # （+2 是因为**场次区的第一张卡也落在「票档」标题之后**（xml 顺序里
+    #   场次区容器 project_detail_perform_flowlayout 在前，
+    #   但它里面的卡和票档区的卡在 xml 里是**交替**的）——
+    #   实测设备端取第 1 个得到的是场次卡，所以票档第 1 个要取第 2 个）
+    extract = (
+        "B=$(sed -n '/tv_price_name/,$p' /data/local/tmp/gpiao-tiers.xml "
+        "| grep -o 'll_perform_item[^>]*bounds=\"[^\"]*\"' "
+        f"| sed -n '{index + 2}p')"
+    )
+    # 切出四个数
+    # ★ cut 出来还带着 "406]" 这样的尾巴（] 和 "），
+    #   直接进 $(( )) 会报 "unexpected ']'"。
+    #   用 `tr -dc '0-9'` **只保留数字**，一次清干净。
+    cut = (
+        "X1=$(echo \"$B\" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9'); "
+        "Y1=$(echo \"$B\" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9'); "
+        "X2=$(echo \"$B\" | cut -d'[' -f3 | cut -d',' -f1 | tr -dc '0-9'); "
+        "Y2=$(echo \"$B\" | cut -d'[' -f3 | cut -d',' -f2 | tr -dc '0-9')"
+    )
+    if axis == "y":
+        # ★ 不能写 $(( (Y1+Y2)/2 )) —— adb shell 会把 ')' 当命令结束符
+        #   （实测报 "406]: unexpected ']'"）。用中间变量避开。
+        calc = "CY=$((Y1+Y2)); echo $((CY/2))"
+    else:
+        # x 取左边 + 20（点卡片左侧，避开右边的 tag）
+        calc = "echo $((X1+20))"
+    return dump + extract + "; " + cut + "; " + calc
+
+
+def _device_tier_coord_cmd_dyn(axis: str = "x") -> str:
+    """设备端实时取坐标的命令（**档位序号用设备端变量 $TI**）。
+
+    `$TI` 是当前循环处理的档位序号（0 起，票档区里的序号）。
+    好处：阶梯式多档时，每档都能各自实时定位，不用在 PC 端展开多条命令。
+    """
+    dump = "uiautomator dump /data/local/tmp/gpiao-tiers.xml >/dev/null 2>&1; "
+    # 取票档区第 ($TI+2) 个 ll_perform_item 的 bounds
+    # （+2：场次区的第一张卡也落在「票档」标题之后，见 _device_tier_coord_cmd）
+    extract = (
+        "N=$((TI+2)); "
+        "B=$(sed -n '/tv_price_name/,$p' /data/local/tmp/gpiao-tiers.xml "
+        "| grep -o 'll_perform_item[^>]*bounds=\"[^\"]*\"' "
+        "| sed -n \"${N}p\")"
+    )
+    cut = (
+        "X1=$(echo \"$B\" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9'); "
+        "Y1=$(echo \"$B\" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9'); "
+        "X2=$(echo \"$B\" | cut -d'[' -f3 | cut -d',' -f1 | tr -dc '0-9'); "
+        "Y2=$(echo \"$B\" | cut -d'[' -f3 | cut -d',' -f2 | tr -dc '0-9')"
+    )
+    if axis == "y":
+        calc = "CY=$((Y1+Y2)); echo $((CY/2))"
+    else:
+        calc = "echo $((X1+20))"
+    return dump + extract + "; " + cut + "; " + calc
+
+
 def build_device_script(
     tiers: Optional[List[Dict[str, Any]]],
     bx: int,
@@ -620,7 +698,11 @@ def build_device_script(
         #
         #   档位顺序：先吃大麦自动勾选的红利（不点档位直接点确定），
         #   不行再按 --tier-index 指定的档位来。
-        tier_list = " ".join(f"{int(t['x'])}:{int(t['y'])}" for t in tiers)
+        # 每档的「序号:标定x:标定y」，循环里按序号实时取坐标
+        tier_list = " ".join(
+            f"{int(t.get('index', i))}:{int(t['x'])}:{int(t['y'])}"
+            for i, t in enumerate(tiers)
+        )
         # 每档给多少轮机会（渲染慢 + 抢手都要）。
         # ★ 至少 5 轮 —— 实测「详情页->票价页」要 500~2500ms，
         #   2~3 轮可能全点空（2026-12-07 Mate30 就是 3 轮全空）。
@@ -635,8 +717,10 @@ def build_device_script(
             "SCROLLED=0",
             "for TP in " + tier_list + "; do",
             "  [ $ORDERED -eq 1 ] && break",
-            "  TX=${TP%%:*}",
-            "  TY=${TP##*:}",
+            "  TI=${TP%%:*}",
+            "  REST=${TP#*:}",
+            "  TX=${REST%%:*}",
+            "  TY=${REST##*:}",
             "  R=0",
             f"  while [ $R -lt {per_tier} ]; do",
             "    R=$((R+1))",
@@ -670,15 +754,14 @@ def build_device_script(
                 "        esac",
             ]
         body += [
-            # ★★ 滚回顶部（第一次进票价页时做一次）★★
-            #   2026-12-07 22:45 实测踩过：标定时页面在顶部，实点时页面
-            #   已经滚到别处（开售后大麦刷新 + 脚本自己的下拉刷新都会改变
-            #   滚动位置）-> 坐标全偏 -> 点在空白区 -> 底部显示 ¥0、
-            #   「确定」是灰的 -> 点了 20 轮都进不了单。
-            #   解决办法：**标定和实点用同一个滚动基准（页面顶部）**。
-            #   实点时进票价页先 swipe 回顶部，再按顶部坐标点。
+            # ★★ 滚回顶部 + **实时取坐标**（第一次进票价页时做一次）★★
+            #   2026-12-07 23:21 实测踩过：标定是**开抢前**做的，
+            #   开抢后大麦会重排票价页 -> 标定的坐标全偏 ->
+            #   点在空白区 -> 底部 ¥0、「确定」是灰的 -> 点了 7 轮都没进单。
+            #   修法：**设备端现场 dump 一次**，取当前页面第 N 档的真实坐标。
+            #   （设备端 uiautomator dump 要 1~2 秒，所以只做一次）
             "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
-            "        if [ $R -eq 1 ] && [ $SCROLLED -eq 0 ]; then",
+            "        if [ $SCROLLED -eq 0 ]; then",
             "          SCROLLED=1",
             f'          echo "$(date +%s%3N) scroll-top" >> {log_path}',
             # 从下往上拉 = 内容下移 = 回到顶部。
@@ -686,6 +769,13 @@ def build_device_script(
             #   2 次要多花 400ms，进单就慢到 1.4s 了。
             f"          input swipe {int(bx)} {int(by * 0.80)} {int(bx)} {int(by * 0.25)} 200",
             "          sleep 0.40",
+            # ★★ 实时取坐标（最稳）：uiautomator dump 一次，
+            #   取**当前**页面票档区第 TI 档的真实位置。
+            "          LX=$(" + _device_tier_coord_cmd_dyn() + ")",
+            "          LY=$(" + _device_tier_coord_cmd_dyn("y") + ")",
+            f'          echo "$(date +%s%3N) live-coord $LX,$LY" >> {log_path}',
+            # 取到了就用实时的，没取到就用标定的
+            '          if [ -n "$LX" ] && [ -n "$LY" ]; then TX=$LX; TY=$LY; fi',
             "        fi",
             f'        echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
             f"        input tap $TX $TY",
