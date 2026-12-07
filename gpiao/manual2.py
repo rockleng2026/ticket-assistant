@@ -363,17 +363,19 @@ while : ; do
   if [ $D -gt 40 ]; then sleep 0.02; fi
 done
 act() {{
-  # ★ 必须加 timeout：dumpsys window 在有弹窗/多窗口时会**卡住**，
-  #   脚本卡在 F=$(act) 就永远走不到提交段（2026-12-06 实测：进单了但没提交）。
-  #   老设备（Mate 9 / Android 6~7 的 toybox）没有 timeout，用后台+kill 兜底。
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
-  else
-    dumpsys window 2>/dev/null | grep -m1 mCurrentFocus &
-    P=$!
-    ( sleep 1; kill $P 2>/dev/null ) &
-    wait $P 2>/dev/null
-  fi
+  # ★★ 2026-12-07 22:55 修：**开售瞬间 dumpsys 会卡死**。
+  #   老写法 `timeout 1 dumpsys window | grep -m1 ...`：
+  #     · timeout 只杀 dumpsys，grep 还挂在管道上等 -> 整个脚本卡死
+  #     · dumpsys 卡在不可中断态时 SIGTERM 也杀不掉
+  #   改成：**后台跑 -> 落文件 -> 到点 kill -9 -> 读文件**
+  #     grep 读的是**文件**（不会阻塞在管道上），必定返回。
+  #   老设备（Mate 9 / Android 6~7 的 toybox）没有 timeout，
+  #   正好也不需要了。
+  dumpsys window > /data/local/tmp/gpiao-dw.txt 2>/dev/null &
+  P=$!
+  ( sleep 0.6; kill -9 $P 2>/dev/null ) &
+  wait $P 2>/dev/null
+  grep -m1 mCurrentFocus /data/local/tmp/gpiao-dw.txt 2>/dev/null
 }}
 i=0
 PICKED=0
@@ -434,7 +436,7 @@ done
 # ★ 收手检查：订单一旦生成，大麦会跳到支付页，
 #   继续点就会落在支付页上（万一点到「取消订单」这单就没了）。
 #   所以先看页面：已经离开下单页就收手；还在下单页说明提交失败，再补几刀。
-F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)
+F=$(act)
 case "$F" in
   *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*|*tradeorder*)
     echo "$(now_ms) submitted-stop" >> {LOG}

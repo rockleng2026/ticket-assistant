@@ -560,10 +560,18 @@ def build_device_script(
         #   case 永远匹配不到 *NcovSkuActivity*，于是每次都走 rebuy 分支
         #   （2026-12-07 实测：日志里全是 rebuy，档位一次都没点过）。
         "act() {",
-        # 必须加 timeout：dumpsys window 在有弹窗/多窗口时会卡住，
-        # 脚本卡在 F=$(act) 就永远走不到提交段
-        # （2026-12-06 实测：已经进单了，但卡在判断里，压根没提交）。
-        "  timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus",
+        # ★★ 2026-12-07 22:55 修：**开售瞬间 dumpsys 会卡死**。
+        #   老写法 `timeout 1 dumpsys window | grep -m1 ...`：
+        #     · timeout 只杀 dumpsys，grep 还挂在管道上等 -> 整个脚本卡死
+        #       （实测两台都停在 step-buy 后 8 秒没动）
+        #     · dumpsys 卡在不可中断态时 SIGTERM 也杀不掉
+        #   改成：**后台跑 -> 落文件 -> 到点 kill -9 -> 读文件**
+        #     这样 grep 读的是**文件**（不会阻塞在管道上），必定返回。
+        "  dumpsys window > /data/local/tmp/gpiao-dw.txt 2>/dev/null &",
+        "  P=$!",
+        "  ( sleep 0.6; kill -9 $P 2>/dev/null ) &",
+        "  wait $P 2>/dev/null",
+        "  grep -m1 mCurrentFocus /data/local/tmp/gpiao-dw.txt 2>/dev/null",
         "}",
         # isorder 只问「是不是下单页」，返回码语义（纯连点模式的刷新兜底用它）
         "isorder() {",
@@ -765,7 +773,8 @@ def build_device_script(
             "    sleep 0.22",
             "  done",
             # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
-            "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+            #   （用 act() 而不是裸 dumpsys —— 开售瞬间 dumpsys 会卡死）
+            '  F="$(act)"',
             '  case "$F" in',
             "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
             f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
