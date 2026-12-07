@@ -167,11 +167,16 @@ def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
                 continue          # 场次区的卡，跳过
             tiers.append({"x": x1 + 20, "y": (y1 + y2) // 2,
                           "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                          "tag": None, "sellable": True})
+                          "tag": None, "tag_y": None, "sellable": True,
+                          "price": None})
         elif r.endswith("tv_tag") and tiers:
             tiers[-1]["tag"] = txt
+            tiers[-1]["tag_y"] = b[1]
             if "缺货" in txt or "不可售" in txt:
                 tiers[-1]["sellable"] = False
+            elif "可预约" in txt or "预约" in txt:
+                # 「可预约」= 还没开售，这一档能不能买**还不知道**
+                tiers[-1]["sellable"] = None
 
     for i, t in enumerate(tiers):
         t["index"] = i
@@ -180,6 +185,32 @@ def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
     if not tiers:
         out["error"] = _why_no_tiers(serial, ns)
     return out
+
+
+def attach_prices(serial: str, tiers: List[dict]) -> List[dict]:
+    """从截图读出每档的售价，填进 tiers[i]["price"]。
+
+    票档名是 canvas 画的，XML 读不到，只能靠图像识别（见 tiertext.py）。
+    读不到就留 None —— **绝不瞎猜价格**，猜错会点错档。
+    """
+    if not tiers:
+        return tiers
+    try:
+        from .tiertext import _model_of, load_digit_templates, read_tier_prices, screenshot
+    except Exception:  # noqa: BLE001
+        return tiers
+    img = screenshot(serial)
+    if img is None:
+        return tiers
+    try:
+        # 模板按机型分开（不同 ROM 字体渲染不一样，混用会认错）
+        tpl = load_digit_templates(_model_of(serial))
+        prices = read_tier_prices(img, tiers, tpl)
+    except Exception:  # noqa: BLE001
+        return tiers
+    for t, p in zip(tiers, prices):
+        t["price"] = p
+    return tiers
 
 
 def _why_no_tiers(serial: str, ns) -> str:

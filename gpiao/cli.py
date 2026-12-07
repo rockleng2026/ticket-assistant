@@ -664,31 +664,126 @@ def cmd_run(args) -> int:
 
 
 def cmd_tiers(args) -> int:
-    """列出票价页每一档：序号、坐标、是否可售。"""
+    """列出票价页每一档：序号、坐标、价格、是否可售。"""
     import io as _io
     import json as _json
 
-    from .calibrate import list_tiers
+    from .calibrate import attach_prices, list_tiers
     from .device import resolve_serial
 
     serial = resolve_serial(args.serial)
     data = list_tiers(serial=serial, do_scroll=args.scroll_top)
     data["serial"] = serial
+
+    if getattr(args, "learn", False):
+        return _learn_digit_templates(serial, data)
+
+    # 用户直接给价格（最省事、100% 准）：--prices 330,380,580,680,780,880,880
+    prices = _parse_price_list(getattr(args, "prices", ""))
+    if prices:
+        if len(prices) != len(data["tiers"]):
+            print(f"✗ --prices 给了 {len(prices)} 个价格，但页面上有 "
+                  f"{len(data['tiers'])} 档 —— 数量对不上")
+            return 2
+        for t, p in zip(data["tiers"], prices):
+            t["price"] = p
+        print(f"已按 --prices 填入价格: {prices}")
+    else:
+        # 票档名是 canvas 画的，XML 读不到 -> 从截图里认价格
+        try:
+            attach_prices(serial, data["tiers"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠ 读价格失败（不影响坐标）：{exc}")
+
     print(f"设备: {device_label(serial)}")
     print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}")
     for t in data["tiers"]:
-        mark = "可售" if t["sellable"] else (t["tag"] or "?")
-        print(f"  #{t['index']}  点({t['x']},{t['y']})   {mark}")
+        price = t.get("price")
+        mark = {True: "可售", False: (t.get("tag") or "不可售"),
+                None: (t.get("tag") or "待开售")}[t["sellable"]]
+        pstr = f"¥{price}" if price else "价格未知"
+        print(f"  #{t['index']}  点({t['x']},{t['y']})   {pstr:>8s}   {mark}")
     if not data["tiers"]:
         print()
         print(f"✗ 没有识别出票档：{data.get('error', '未知原因')}")
         print("  · 标定必须在**票价页**（详情页点「立即购票」之后）做")
         print("  · 大麦改版会改 resource-id，届时用 `gpiao inspect` 重新定位")
         return 2
+    if any(not t.get("price") for t in data["tiers"]):
+        print()
+        print("  提示：部分档位没读出价格 —— 两个办法：")
+        print("   1) 直接填：python -m gpiao tiers --prices 330,380,580,680,780,880,880")
+        print("   2) 教机器认：python -m gpiao tiers --learn（交互标定一次）")
     if args.out:
         _io.open(args.out, "w", encoding="utf-8", newline="\n").write(
             _json.dumps(data, ensure_ascii=False, indent=2))
         print(f"已保存 -> {args.out}")
+        # 按机型另存一份：换设备时不会互相覆盖
+        try:
+            from .tiertext import _model_of
+            model = _model_of(serial)
+            per = Path("tiers") / f"tiers_{model}.json"
+            per.parent.mkdir(parents=True, exist_ok=True)
+            _io.open(per, "w", encoding="utf-8", newline="\n").write(
+                _json.dumps(data, ensure_ascii=False, indent=2))
+            print(f"已保存 -> {per}（按机型）")
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+def _parse_price_list(text: str):
+    """解析 --prices "330,380,580" -> ["330","380","580"]。"""
+    out = []
+    for chunk in (text or "").replace("，", ",").replace("、", ",").split(","):
+        chunk = chunk.strip().replace("¥", "").replace("￥", "").replace("元", "")
+        if chunk:
+            out.append(chunk)
+    return out
+
+
+def _learn_digit_templates(serial: str, data: dict) -> int:
+    """交互式标定数字模板。
+
+    流程：打印每档 -> 用户输入该档价格 -> 脚本把切出的数字块跟价格对齐，
+         生成模板存到 gpiao/data/digits_<机型>.npz。
+    之后 `gpiao tiers` 就能自动读价格。
+
+    ★ 模板**按机型分文件**：不同厂商 ROM 的字体渲染不一样，
+      混用会认错价格（实测 Mate30 的「8」和 RMX5090 的「8」相似度只有 0.95，
+      拿 Mate30 的模板去认 RMX5090 会把 980 认成 880）。
+    """
+    from . import tiertext
+
+    tiers = data.get("tiers") or []
+    if not tiers:
+        print("没有票档，先在票价页跑一次 gpiao tiers")
+        return 2
+
+    model = tiertext._model_of(serial)
+    img = tiertext.screenshot(serial)
+    if img is None:
+        print("✗ 截屏失败")
+        return 2
+
+    tpl = tiertext.load_digit_templates(model)
+    print(f"设备型号: {model}   已有模板: {''.join(sorted(tpl)) or '(无)'}")
+    print("请按页面显示的顺序输入每一档的售价（直接回车跳过该档）：")
+    prices = []
+    for t in tiers:
+        raw = input(f"  #{t['index']} 售价？> ").strip()
+        raw = raw.replace("¥", "").replace("￥", "").replace("元", "").replace(",", "")
+        prices.append(raw if raw.isdigit() else "")
+
+    tpl, learned = tiertext.learn_from_screenshot(img, tiers, prices, tpl)
+    ok = sum(1 for x in learned if x)
+    if ok:
+        tiertext.save_digit_templates(tpl, model)
+        print(f"\n✓ 学到 {ok}/{len(tiers)} 档，已保存模板: "
+              f"{tiertext.digit_templates_path(model)}")
+        print("  覆盖数字: " + "".join(sorted(tpl)))
+    else:
+        print("\n没有学到任何数字")
     return 0
 
 
@@ -739,11 +834,12 @@ def cmd_calibrate(args) -> int:
 def _parse_button(text: str):
     """解析 --button "x,y"。
 
-    默认 798,2613 是参考机（RMX5090, 1264x2780）的通用坐标；
-    其它机型要自己标：Mate 30(1080x2340) 是 682,2205。
+    没给返回 None —— 表示**自动标定**（从当前页面 XML 读 btn_buy_view）。
+    手动指定时才用写死的坐标：798,2613 是 RMX5090(1264x2780) 的，
+    Mate 30(1080x2340) 是 682,2205。
     """
     if not text:
-        return (798, 2613)
+        return None
     x, y = (int(v) for v in text.replace(" ", "").split(","))
     return (x, y)
 
@@ -796,10 +892,9 @@ def cmd_manual(args) -> int:
         print("需要 --at 'YYYY-MM-DD HH:MM:SS' 或 --in <秒数>")
         return 1
 
-    button = DEFAULT_BUTTON
+    button = None
     if getattr(args, "button", None):
-        x, y = args.button.replace(" ", "").split(",")
-        button = (int(x), int(y))
+        button = _parse_button(args.button)
 
     return run_manual_grab(
         at=at,
@@ -1033,6 +1128,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="设备序列号（默认自动选：只有一台就用它，多台用上次那台）")
     sp.add_argument("--out", default="", help="顺便存成 json")
     sp.add_argument("--scroll-top", action="store_true", help="先滚到顶部再读（会改变坐标基准）")
+    sp.add_argument("--learn", action="store_true",
+                    help="交互标定数字模板（输入各档价格，之后能自动读出价格）")
+    sp.add_argument("--prices", default="",
+                    help="直接指定各档价格（逗号分隔，按页面从上到下的顺序）"
+                         "：--prices 330,380,580,680,780,880,880")
     sp.set_defaults(func=cmd_tiers)
 
     sp = sub.add_parser("scale", help="把坐标按分辨率比例换算到另一台设备")

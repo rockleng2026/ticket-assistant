@@ -204,7 +204,7 @@ def run_manual_grab(
     serial: str = "",
     show: str = "",
     submit: bool = False,
-    button: Tuple[int, int] = DEFAULT_BUTTON,
+    button: Optional[Tuple[int, int]] = None,
     sku_settle: float = 0.60,
     order_settle: float = 0.70,
     wait_ready: float = 0.0,
@@ -229,7 +229,6 @@ def run_manual_grab(
         return 4
 
     d = u2.connect(serial)
-    bx, by = button
 
     # ---------------- 就位检查 ----------------
     deadline = time.monotonic() + max(0.0, wait_ready)
@@ -245,6 +244,20 @@ def run_manual_grab(
             return 2
         print(f"… 等待人工就位（当前 {act}）")
         time.sleep(2.0)
+
+    # 主按钮坐标：跟机型有关，自动从页面 XML 读（读不到按分辨率换算）
+    if button is None:
+        from .button import resolve_button
+        from .calibrate import _screen_size
+        try:
+            w, h = _screen_size(serial)
+        except Exception:  # noqa: BLE001
+            w = h = 0
+        button = resolve_button(serial, "", w, h)
+        print(f"主按钮坐标 {button}（自动标定）")
+    else:
+        print(f"主按钮坐标 {button}（手动指定）")
+    bx, by = button
 
     where = "详情页"
     if any(m.lower() in act.lower() for m in ACT_SKU):

@@ -207,7 +207,7 @@ def run_grab2(
     tiers_file: str = "",
     tier_priority: Optional[List[str]] = None,
     tier_index: int = -1,
-    button: Tuple[int, int] = (798, 2613),
+    button: Optional[Tuple[int, int]] = None,
     retry_on_limit: bool = True,
     retry_window: float = 20.0,
     clock_sync: bool = True,
@@ -255,6 +255,21 @@ def run_grab2(
              else "票价页" if any(k.lower() in act.lower() for k in ACT_SKU) else "下单页")
     print(f"✓ 已就位（{where}）：{act}")
 
+    # ---------- 主按钮坐标 ----------
+    # ★ 坐标跟机型有关（RMX5090 798,2613 / Mate30 682,2205），
+    #   现在从当前页面 XML 里直接读 btn_buy_view，读不到再按分辨率换算。
+    if button is None:
+        from .button import resolve_button
+        from .calibrate import _screen_size
+        try:
+            w, h = _screen_size(serial)
+        except Exception:  # noqa: BLE001
+            w = h = 0
+        button = resolve_button(serial, "", w, h)
+        print(f"主按钮坐标 {button}（自动标定）")
+    else:
+        print(f"主按钮坐标 {button}（手动指定）")
+
     # ---------- 档位表 & 目标档位 ----------
     tiers: List[Dict[str, Any]] = []
     if tiers_file:
@@ -273,31 +288,54 @@ def run_grab2(
         # 「没有缺货登记标签」= 可售）
         if tier_index < len(tiers):
             pick = tiers[tier_index]
+            price = pick.get("price")
             print(f"指定档位 #{tier_index} @ ({pick['x']},{pick['y']})  "
-                  f"tag={pick.get('tag')!r}")
-            if pick.get("tag") and "缺货" in str(pick.get("tag")):
-                print(f"⚠ 第 {tier_index} 档标着「{pick.get('tag')}」，"
+                  f"¥{price}  tag={pick.get('tag')!r}")
+            tag = str(pick.get("tag") or "")
+            if "缺货" in tag or "不可售" in tag or "售罄" in tag:
+                print(f"⚠ 第 {tier_index} 档标着「{tag}」，"
                       f"点了也点不动（会白费三刀）")
-                print(f"   可售的档位: "
-                      f"{[t.get('index') for t in tiers if not t.get('tag')]}")
+                ok = [t.get("index") for t in tiers
+                      if not any(k in str(t.get("tag") or "")
+                                 for k in ("缺货", "不可售", "售罄"))]
+                print(f"   可售的档位: {ok}")
         else:
             print(f"⚠ 档位表只有 {len(tiers)} 档，没有第 {tier_index} 档")
     elif tiers and tier_priority:
-        # 按价格优先级找第一个在表里的档位
-        by_price = {str(t.get("price") or ""): t for t in tiers}
+        # 按价格优先级找第一个在表里的档位。
+        # ★ 同价可能有多档（如 ¥880 早鸟票 + ¥880 看台），要**全部**留着，
+        #   不能用 dict 覆盖（那会只剩最后一档）。
+        by_price: Dict[str, List[Dict[str, Any]]] = {}
+        for t in tiers:
+            key = str(t.get("price") or "")
+            if key:
+                by_price.setdefault(key, []).append(t)
         for p in tier_priority:
-            if str(p) in by_price:
-                pick = by_price[str(p)]
+            p = str(p).replace("¥", "").replace("￥", "").replace("元", "")
+            if p in by_price:
+                pick = by_price[p][0]
+                extra = len(by_price[p]) - 1
                 print(f"主动选档目标：¥{p} @ ({pick['x']},{pick['y']})")
+                if extra > 0:
+                    print(f"   （¥{p} 有 {extra + 1} 档，取序号最小的；"
+                          f"要指定用 --tier-index）")
                 break
         if pick is None:
-            print("⚠ 档位表里没有价格优先级里的档位 -> 退回等大麦自动勾选")
+            have = sorted(by_price)
+            print(f"⚠ 档位表里没有价格优先级里的档位 -> 退回等大麦自动勾选")
+            print(f"   表里的价格: {have}")
     elif tiers and auto_sellable:
+        # 「可售」= 没有「缺货登记」标签。
+        # ★ sellable 现在可能是 None（页面显示「可预约」= 还没开售，
+        #   能不能买还不知道），这**不算**可售，别把这种档位当目标。
+        #   判据统一成：没有「缺货」类标签就算候选。
         for t in tiers:
-            if t.get("sellable", True) and not t.get("tag"):
-                pick = t
-                print(f"自动选可售档位 #{t.get('index')} @ ({pick['x']},{pick['y']})")
-                break
+            tag = str(t.get("tag") or "")
+            if "缺货" in tag or "不可售" in tag or "售罄" in tag:
+                continue
+            pick = t
+            print(f"自动选可售档位 #{t.get('index')} @ ({pick['x']},{pick['y']})")
+            break
     elif tiers:
         print("未给 --tier-priority/--tier-index -> 不主动选档（用预约自动勾选，更慢但更稳）")
 
