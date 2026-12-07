@@ -212,6 +212,7 @@ def run_manual_grab(
     taps: int = 20,
     tap_interval: float = 0.05,
     tiers: Optional[List[Dict[str, Any]]] = None,
+    tier_index: int = -1,
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
     no_wait: bool = False,
@@ -283,6 +284,23 @@ def run_manual_grab(
         except Exception as exc:  # noqa: BLE001
             print(f"⚠ 档位表读取失败: {exc}")
 
+    # ★ 只抢指定的那一档（--tier-index N）：阶梯式换档就**不**用了。
+    #   阶梯式会依次点每一档 —— 点档位 = 改「去设置」的预约，
+    #   用户明确要求「只抢指定的那一档」，所以这里必须只留一档。
+    if tiers and tier_index >= 0:
+        if tier_index >= len(tiers):
+            print(f"✗ 档位表只有 {len(tiers)} 档，没有第 {tier_index} 档")
+            return 2
+        only = tiers[tier_index]
+        price = only.get("price")
+        label = f"¥{price}" if price else f"第{tier_index + 1}档"
+        print(f"只抢第 {tier_index} 档（{label}）"
+              f" @ ({only['x']},{only['y']})  tag={only.get('tag')!r}")
+        tag = str(only.get("tag") or "")
+        if "缺货" in tag or "不可售" in tag or "售罄" in tag:
+            print(f"⚠ 这一档标着「{tag}」，点了也点不动（会白费几刀）")
+        tiers = [only]
+
     dev = Device.connect(serial=serial)
     skew = dev.clock_skew_ms()
     target = _parse_at(at)
@@ -298,9 +316,13 @@ def run_manual_grab(
             p = t.get("price") or ""
             return f"档位¥{p}" if p else f"第{t.get('index', 0)+1}档"
 
-        plan = (f"阶梯式：立即购票 -> 确定 -> "
-                f"{' -> '.join(_tag(t) + ' -> 确定' for t in tiers)}"
-                f"（每步用 dumpsys 判页面）")
+        if len(tiers) == 1:
+            plan = (f"只点指定档位 {_tag(tiers[0])} -> 确定 -> 提交"
+                    f"（不换档）")
+        else:
+            plan = (f"阶梯式：立即购票 -> 确定 -> "
+                    f"{' -> '.join(_tag(t) + ' -> 确定' for t in tiers)}"
+                    f"（每步用 dumpsys 判页面）")
     else:
         plan = (f"连点右下角 {taps} 次（间隔 {tap_interval:.2f}s）"
                 f" -> 立即购票/确定/立即提交")

@@ -909,6 +909,7 @@ def cmd_manual(args) -> int:
         taps=int(getattr(args, "taps", 20)),
         tap_interval=float(getattr(args, "tap_interval", 0.05)),
         args_tiers_file=getattr(args, "tiers", "") or "",
+        tier_index=int(getattr(args, "tier_index", -1)),
         no_wait=bool(getattr(args, "no_wait", False)),
         lead=float(getattr(args, "lead", 0.05)),
         refresh_before_confirm=not bool(getattr(args, "no_refresh", False)),
@@ -1201,7 +1202,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="触发后多久内做限流重试（秒，默认 20）")
     sp.add_argument("--no-retry", action="store_true",
                     help="不做限流重试（被限流弹回详情页就收手）")
-    sp.add_argument("--tiers", help="档位表 json（gpiao calibrate 生成）—— 启用阶梯式换档")
+    sp.add_argument("--tiers", help="档位表 json（gpiao tiers / calibrate 生成）—— 启用阶梯式换档")
+    sp.add_argument("--tier-index", type=int, default=-1,
+                    help="只抢第几个档位（0 起）；不给就是阶梯式逐档尝试")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)
 
