@@ -13,7 +13,11 @@ runs/
 *.apk
 .env
 
-# 临时证据
+# 涓婃浣跨敤鐨勮澶囧簭鍒楀彿锛堟瘡鍙版満鍣ㄤ笉鍚岋級
+.gpiao-last-device
+
+
+# 锟斤拷时证锟斤拷
 /timed-click*.png
 /scripts/_timed_click_device.sh
 

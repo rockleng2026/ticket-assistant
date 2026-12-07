@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
 import uiautomator2 as u2
@@ -28,6 +29,9 @@ DEFAULT_CONNECT_CANDIDATES = [
     "127.0.0.1:62001",  # 夜神
     "emulator-5554",  # 官方 AVD
 ]
+
+# 记住上次用的设备 —— 多台设备轮流插时，「不指定 --serial」也能接着上次那台用
+LAST_DEVICE_FILE = Path(__file__).resolve().parent.parent / ".gpiao-last-device"
 
 
 class DeviceError(Exception):
@@ -97,6 +101,109 @@ def ensure_device() -> List[str]:
     return devices
 
 
+# --------------------------------------------------------------------------- #
+# 设备选择：多设备支持
+# --------------------------------------------------------------------------- #
+
+def _read_last_device() -> str:
+    try:
+        return LAST_DEVICE_FILE.read_text(encoding="utf-8").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _write_last_device(serial: str) -> None:
+    try:
+        LAST_DEVICE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LAST_DEVICE_FILE.write_text(serial, encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _model_of(serial: str) -> str:
+    """取设备型号（RMX5090 / TAS-AN00 ...），取不到就返回空串。"""
+    try:
+        out = subprocess.run(
+            ["adb", "-s", serial, "shell", "getprop", "ro.product.model"],
+            capture_output=True, text=True, timeout=10, check=False,
+            errors="ignore",
+        ).stdout
+        return (out or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _norm(s: str) -> str:
+    """归一化：忽略大小写、下划线、短横线、空格。
+
+    型号写法五花八门：TAS-AN00 / TAS_AN00 / tas an00 都指同一台。
+    """
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def resolve_serial(serial: Optional[str] = None, *, quiet: bool = False) -> str:
+    """决定这次用哪台设备。
+
+    ★ 之前 `--serial` 默认写死 "b4ebadca"（RMX5090），换一台设备插上就
+      直接连那台不存在的机器 -> "device not online" / "设备未插入"。
+      现在改成**按实际在线设备自动选**：
+
+    规则：
+      1. 显式给了 serial -> 用它，但必须在线；不在线时给出**可执行的**提示
+      2. 只插了 1 台     -> 用它
+      3. 插了多台         -> 优先用「上次用的那台」（.gpiao-last-device）
+      4. 还是定不下来     -> 报错并列出所有在线设备，让用户加 --serial
+
+    `--serial` 也可以填**型号**（TAS-AN00 / RMX5090），比背序列号方便。
+    """
+    devices = ensure_device()
+
+    if serial:
+        if serial in devices:
+            _write_last_device(serial)
+            return serial
+        # 允许按型号指定（--serial Mate30 / TAS-AN00 这种更好记）
+        want = _norm(serial)
+        for d in devices:
+            if want in _norm(d) or want in _norm(_model_of(d)):
+                _write_last_device(d)
+                return d
+        raise DeviceError(
+            f"设备 {serial} 不在线。\n"
+            f"  当前在线: {', '.join(devices) if devices else '(无)'}\n"
+            f"  换设备插上后重试，或用 --serial <序列号> 指定。"
+        )
+
+    if not devices:
+        raise DeviceError(
+            "没有检测到任何 ADB 设备。\n"
+            "  · 手机插上数据线，USB 模式选「文件传输」\n"
+            "  · 或无线调试：python -m gpiao connect --host <手机IP> --port <端口>\n"
+            "  · 看看 `python -m gpiao doctor` 的诊断信息"
+        )
+
+    if len(devices) == 1:
+        _write_last_device(devices[0])
+        return devices[0]
+
+    last = _read_last_device()
+    if last in devices:
+        return last
+
+    detail = "".join(f"\n    {d}  ({_model_of(d) or '未知型号'})" for d in devices)
+    raise DeviceError(
+        f"有 {len(devices)} 台设备在线，无法自动判断用哪台：{detail}\n"
+        f"  请用 --serial <序列号> 指定其中一台。"
+    )
+
+
+def device_label(serial: str) -> str:
+    """「序列号 (型号)」形式的设备标识，给日志用。"""
+    model = _model_of(serial)
+    return f"{serial} ({model})" if model else serial
+
+
+
 @dataclass
 class ScreenInfo:
     width: int
@@ -152,7 +259,13 @@ class Device:
             d = u2.connect(target)
             d.info  # 触发一次真实通信，暴露连接问题
         except Exception as exc:  # noqa: BLE001
-            raise DeviceError(f"连接设备 {target} 失败: {exc}") from exc
+            # u2 抛的是 ConnectError("device X not online")，直接冒出去会变成
+            # 一坨 traceback，用户看不懂。转成能照做的提示。
+            raise DeviceError(
+                f"连接设备 {target} 失败: {exc}\n"
+                f"  当前在线: {', '.join(list_devices()) or '(无)'}\n"
+                f"  确认这台设备插好了、已授权 USB 调试。"
+            ) from exc
         return cls(d, recorder=recorder)
 
     @property

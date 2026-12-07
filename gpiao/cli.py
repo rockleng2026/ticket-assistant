@@ -22,7 +22,8 @@ from typing import List, Optional
 
 from . import clock
 from .config import ConfigError, Recipe, load_recipe, save_recipe
-from .device import Device, DeviceError, adb_connect, device_summary, list_devices
+from .device import (Device, DeviceError, adb_connect, device_label,
+                     device_summary, list_devices, resolve_serial)
 from .flow import FlowError, build_context, run_steps
 from .logging_setup import RunRecorder, setup_logging
 from .selectors import Target, build_targets, candidate_from_row, pick_candidate_interactive
@@ -668,12 +669,22 @@ def cmd_tiers(args) -> int:
     import json as _json
 
     from .calibrate import list_tiers
+    from .device import resolve_serial
 
-    data = list_tiers(serial=args.serial, do_scroll=args.scroll_top)
+    serial = resolve_serial(args.serial)
+    data = list_tiers(serial=serial, do_scroll=args.scroll_top)
+    data["serial"] = serial
+    print(f"设备: {device_label(serial)}")
     print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}")
     for t in data["tiers"]:
         mark = "可售" if t["sellable"] else (t["tag"] or "?")
         print(f"  #{t['index']}  点({t['x']},{t['y']})   {mark}")
+    if not data["tiers"]:
+        print()
+        print(f"✗ 没有识别出票档：{data.get('error', '未知原因')}")
+        print("  · 标定必须在**票价页**（详情页点「立即购票」之后）做")
+        print("  · 大麦改版会改 resource-id，届时用 `gpiao inspect` 重新定位")
+        return 2
     if args.out:
         _io.open(args.out, "w", encoding="utf-8", newline="\n").write(
             _json.dumps(data, ensure_ascii=False, indent=2))
@@ -685,12 +696,20 @@ def cmd_scale(args) -> int:
     """把在参考设备上标定的坐标换算到当前设备（按分辨率比例）。
 
     例：在 1264x2780 的机器上标定出 (798,2613)，
-        换算到 1080x1920 -> (681, 1804)。
+        换算到 1080x2340 -> (682, 2205)。
 
     ⚠ 比例换算只是**近似**：不同机型的系统栏/导航栏高度不同，
-       最终仍建议在目标设备上用 `gpiao tiers` / `gpiao inspect` 实测一遍。
+       最终仍建议在目标设备上用 `gpiao tiers` 实测一遍。
+       （现在能自动读本机分辨率，不用手填了。）
     """
-    ref_w, ref_h = 1264, 2780
+    from .calibrate import _screen_size
+
+    if args.from_width and args.from_height:
+        ref_w, ref_h = args.from_width, args.from_height
+    else:
+        # 没给源分辨率 -> 问当前连着的设备要（最常见用法：拿本机当源）
+        ref_w, ref_h = _screen_size(resolve_serial(args.serial))
+    print(f"参考分辨率 {ref_w}x{ref_h} -> 目标 {args.width}x{args.height}")
     items = []
     for part in args.coords.replace("|", ";").split(";"):
         part = part.strip()
@@ -705,6 +724,7 @@ def cmd_scale(args) -> int:
         io.open(args.out, "w", encoding="utf-8", newline="\n").write(
             "\n".join(f"{nx},{ny}" for _, _, nx, ny in items))
         print(f"已保存 -> {args.out}")
+    return 0
 
 
 def cmd_calibrate(args) -> int:
@@ -737,7 +757,7 @@ def cmd_grab2(args) -> int:
         prio = [p.strip() for p in args.tier_priority.replace("，", ",").split(",") if p.strip()]
     return run_grab2(
         at=args.at,
-        serial=args.serial or "b4ebadca",
+        serial=resolve_serial(args.serial),
         show=args.show or "",
         submit=bool(args.submit),
         tiers_file=getattr(args, "tiers", "") or "",
@@ -765,7 +785,7 @@ def cmd_manual(args) -> int:
     if getattr(args, "check", False):
         from .manual import check_deployed
 
-        return check_deployed(serial=args.serial or "b4ebadca")
+        return check_deployed(serial=resolve_serial(args.serial))
 
     at = args.at
     if not at and getattr(args, "in_seconds", None):
@@ -783,7 +803,7 @@ def cmd_manual(args) -> int:
 
     return run_manual_grab(
         at=at,
-        serial=args.serial or "b4ebadca",
+        serial=resolve_serial(args.serial),
         show=args.show or "",
         submit=bool(args.submit),
         button=button,
@@ -1009,26 +1029,30 @@ def build_parser() -> argparse.ArgumentParser:
 
 
     sp = sub.add_parser("tiers", help="列出票价页每一档的坐标/可售状态（不滚动，保持刚进页面的状态）")
-    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--serial", default="",
+                    help="设备序列号（默认自动选：只有一台就用它，多台用上次那台）")
     sp.add_argument("--out", default="", help="顺便存成 json")
     sp.add_argument("--scroll-top", action="store_true", help="先滚到顶部再读（会改变坐标基准）")
     sp.set_defaults(func=cmd_tiers)
 
     sp = sub.add_parser("scale", help="把坐标按分辨率比例换算到另一台设备")
     sp.add_argument("--coords", required=True, help="如 '798,2613' 或 '798,2613;94,2293'")
-    sp.add_argument("--width", type=int, required=True)
-    sp.add_argument("--height", type=int, required=True)
+    sp.add_argument("--width", type=int, required=True, help="目标设备宽")
+    sp.add_argument("--height", type=int, required=True, help="目标设备高")
+    sp.add_argument("--from-width", type=int, default=0, help="源设备宽（默认取当前连着的设备）")
+    sp.add_argument("--from-height", type=int, default=0, help="源设备高（默认取当前连着的设备）")
+    sp.add_argument("--serial", default="", help="读哪台设备的分辨率（默认自动选）")
     sp.add_argument("--out", default="")
     sp.set_defaults(func=cmd_scale)
 
     sp = sub.add_parser("calibrate", help="标定票价页各档位的坐标（票价页上跑）")
-    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--serial", default="", help="设备序列号（默认自动选）")
     sp.add_argument("--out", default="tiers.json", help="输出 json 路径")
     sp.set_defaults(func=cmd_calibrate)
 
     sp = sub.add_parser("grab2", help="2.0 引擎：主动选档 + 状态机点击 + 请求级观测")
     sp.add_argument("--at", required=True, help="开抢时刻 YYYY-MM-DD HH:MM:SS")
-    sp.add_argument("--serial", default="b4ebadca")
+    sp.add_argument("--serial", default="", help="设备序列号（默认自动选）")
     sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
     sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
     sp.add_argument("--tiers", default="", help="档位表 json（gpiao tiers / calibrate 产出）")

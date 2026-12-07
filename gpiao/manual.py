@@ -34,7 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import uiautomator2 as u2
 
-from .device import Device
+from .device import Device, resolve_serial
 
 ACT_DETAIL = ("projectdetail", "ProjectDetail")   # 演出详情页
 ACT_SKU = ("NcovSkuActivity", "sku")               # 票价页
@@ -153,13 +153,14 @@ def _device_online(serial: str) -> bool:
     return False
 
 
-def check_deployed(serial: str = "b4ebadca") -> int:
+def check_deployed(serial: str = "") -> int:
     """检查设备端连点脚本是否就位 + 打印连点日志。
 
     用途：
       * 部署完、拔线前 —— 确认脚本在跑、目标时刻对
       * 开抢后重新连上电脑 —— 看连了多少刀、走到哪一步
     """
+    serial = resolve_serial(serial)
 
     def _sh(cmd: str) -> str:
         r = subprocess.run(["adb", "-s", serial, "shell", cmd],
@@ -200,7 +201,7 @@ def check_deployed(serial: str = "b4ebadca") -> int:
 
 def run_manual_grab(
     at: str,
-    serial: str = "b4ebadca",
+    serial: str = "",
     show: str = "",
     submit: bool = False,
     button: Tuple[int, int] = DEFAULT_BUTTON,
@@ -221,6 +222,7 @@ def run_manual_grab(
 ) -> int:
     # u2.connect 在设备离线时会**无限等待**（实测能挂几十分钟），
     # 所以先做一次 adb 在线预检，不在线就快速失败并给出可执行的提示。
+    serial = resolve_serial(serial)
     if not _device_online(serial):
         print("✗ 设备不在线，adb devices 看不到它")
         print("   插好数据线 / adb connect <ip>:5555 / adb reconnect")

@@ -41,6 +41,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import uiautomator2 as u2
 
+from .device import resolve_serial
+
 CST = dt.timezone(dt.timedelta(hours=8))
 
 # 设备端脚本的**兼容层**：老设备（Mate 9 / Android 6~7 的 toybox 0.7.x）
@@ -199,7 +201,7 @@ class ConnWatcher:
 
 def run_grab2(
     at: str,
-    serial: str = "b4ebadca",
+    serial: str = "",
     show: str = "",
     submit: bool = False,
     tiers_file: str = "",
@@ -216,6 +218,7 @@ def run_grab2(
     tap_interval: float = 0.05,
     dry_run: bool = False,
 ) -> int:
+    serial = resolve_serial(serial)
     if not _device_online(serial):
         print("✗ 设备不在线，adb devices 看不到它")
         print("   插好数据线 / adb connect <ip>:5555 / adb reconnect")

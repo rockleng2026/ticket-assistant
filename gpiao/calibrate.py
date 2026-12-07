@@ -22,11 +22,11 @@ from pathlib import Path
 import re
 from typing import List, Optional
 
-from .uidump import dump_xml, nodes as _dump_nodes
+from .uidump import dump_xml, last_error, nodes as _dump_nodes
 
 import uiautomator2 as u2
 
-from .device import Device
+from .device import Device, resolve_serial
 
 SKU_PRICE_ID = "cn.damai:id/tv_price"
 SKU_DETAIL_ID = "cn.damai:id/tv_select_price_detail"
@@ -96,20 +96,33 @@ def _tier_cards(u: u2.Device) -> List[tuple[int, int]]:
     return out
 
 
-def scroll_to_top(serial: str = "b4ebadca") -> None:
+def _screen_size(serial: str) -> Tuple[int, int]:
+    """取设备真实分辨率。
+
+    ★ 之前写死 1264x2780（RMX5090），换 Mate30（1080x2340）后滚动坐标全错。
+    """
+    out = _shell(serial, "wm size", timeout=10)
+    m = re.search(r"(\d+)x(\d+)", out or "")
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return 1264, 2780
+
+
+def scroll_to_top(serial: str = "") -> None:
     """把票价页滚回顶部。
 
     **坐标依赖滚动位置**，所以标定和实点必须在同一个滚动状态下。
     统一约定：一切以「顶部」为准 —— 标定时先滚到顶，实际点击前也滚到顶。
     """
-    w, h = 1264, 2780
+    serial = resolve_serial(serial)
+    w, h = _screen_size(serial)
     for _ in range(8):
         _shell(serial, f"input swipe {w//2} {int(h*0.80)} {w//2} {int(h*0.25)} 200")
         time.sleep(0.35)
     time.sleep(1.0)
 
 
-def list_tiers(serial: str = "b4ebadca", do_scroll: bool = False) -> dict:
+def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
     """列出票价页上的**每一张档位卡**：序号、坐标、标签、是否可售。
 
     关键结论（2026-12-04 欧阳娜娜实测）：
@@ -122,13 +135,24 @@ def list_tiers(serial: str = "b4ebadca", do_scroll: bool = False) -> dict:
     **滚动位置约定**：坐标依赖滚动位置，而**刚进票价页时大麦默认在顶部**。
     所以标定和实点都必须在「刚进页面」这一刻做，**不要滚动**。
     实测同一场演出：滚到顶后坐标 y 差 372px。
+
+    ★ 2026-12-07：识别到 0 档时**不再装作没事**，而是回传原因
+      （dump 失败 / 不在票价页 / 真没票档），由 cmd_tiers 打印出来。
     """
-    u = u2.connect(serial)
+    serial = resolve_serial(serial)
+
     if do_scroll:
         scroll_to_top(serial)
         time.sleep(0.8)
 
-    ns = _dump_nodes(dump_xml(serial))
+    xml = dump_xml(serial)
+    if not xml:
+        return {
+            "tiers": [], "scroll": "top" if do_scroll else "current",
+            "error": f"UI dump 失败：{last_error() or '(无输出)'}",
+        }
+
+    ns = _dump_nodes(xml)
     price_top = 0
     for r, _t, b in ns:
         if r.endswith("tv_price_name"):
@@ -151,16 +175,32 @@ def list_tiers(serial: str = "b4ebadca", do_scroll: bool = False) -> dict:
 
     for i, t in enumerate(tiers):
         t["index"] = i
-    return {"tiers": tiers, "scroll": "top" if do_scroll else "current"}
+
+    out: dict = {"tiers": tiers, "scroll": "top" if do_scroll else "current"}
+    if not tiers:
+        out["error"] = _why_no_tiers(serial, ns)
+    return out
 
 
-def calibrate(serial: str = "b4ebadca", scroll_top: bool = True) -> dict:
+def _why_no_tiers(serial: str, ns) -> str:
+    """0 档时给出可执行的诊断。"""
+    act = _shell(serial, "dumpsys window | grep -m1 mCurrentFocus", timeout=10)
+    if any(k in act for k in ("NcovSkuActivity", "SeatActivity", "sku")):
+        return ("在票价页但没识别到档位卡（ll_perform_item）—— "
+                "大麦改版了？或者页面还在加载，稍等重试")
+    if "damai" not in act.lower():
+        return f"当前不在大麦里：{act or '(未知)'} —— 先手动打开到票价页"
+    return f"当前页面不是票价页：{act or '(未知)'} —— 请手动点进「立即购票」到票价页再标定"
+
+
+def calibrate(serial: str = "", scroll_top: bool = True) -> dict:
+    serial = resolve_serial(serial)
     u = u2.connect(serial)
     dev = Device.connect(serial=serial)
 
     if scroll_top:
         # 滚回顶部，保证坐标可复现（用 adb，别用 u2 的 jsonrpc —— 会掉线）
-        w, h = 1264, 2780
+        w, h = _screen_size(serial)
         # 从下往上拉 = 内容下移 = 回到顶部（原来写反了，往下拉会滚到底部）
         for _ in range(8):
             _shell(serial, f"input swipe {w//2} {int(h*0.80)} {w//2} {int(h*0.25)} 200")
