@@ -1195,7 +1195,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="部署完立刻返回（不等到开抢）—— 部署后就可以拔线")
     sp.add_argument("--lead", type=float, default=0.05,
                     help="提前量秒：点「立即购票」提前多少秒发 sku 请求"
-                         "（默认 0.1；实测 0.4 太早，会拿回开售前的预约态数据）")
+                         "（默认 0.05；实测 0.4 太早，会拿回开售前的预约态数据）")
     sp.add_argument("--no-refresh", action="store_true",
                     help="不执行开售后刷新票价页的兜底")
     sp.add_argument("--retry-window", type=float, default=20.0,

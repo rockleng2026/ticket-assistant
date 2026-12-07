@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uiautomator2 as u2
 
 from .device import resolve_serial
+from .trigger import compute_target_ms
 
 CST = dt.timezone(dt.timedelta(hours=8))
 
@@ -340,7 +341,8 @@ def run_grab2(
         print("未给 --tier-priority/--tier-index -> 不主动选档（用预约自动勾选，更慢但更稳）")
 
     # ---------- 生成设备端脚本 ----------
-    target_dev_ms = int(target.timestamp() * 1000) + skew - int(lead * 1000)
+    # ★ 与 1.0（manual）共用 trigger.py —— 两个引擎的触发时刻算法必须一致
+    target_dev_ms = compute_target_ms(target.timestamp(), skew, lead)
     LOG = "/data/local/tmp/grab2.log"
     SH = "/data/local/tmp/grab2.sh"
     BX, BY = int(button[0]), int(button[1])

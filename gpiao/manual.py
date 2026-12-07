@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uiautomator2 as u2
 
 from .device import Device, resolve_serial
+from .trigger import compute_target_ms, describe
 
 ACT_DETAIL = ("projectdetail", "ProjectDetail")   # 演出详情页
 ACT_SKU = ("NcovSkuActivity", "sku")               # 票价页
@@ -308,9 +309,9 @@ def run_manual_grab(
     #   服务器响应回来才渲染出票价页。所以要在开售**之前**一点点把请求发出去，
     #   让它正好在开售瞬间到达 —— 页面一出来就是可售态，
     #   而不是拿到「还没开售」的旧数据（页面显示缺货/无票，还得再刷一次）。
-    target_dev_ms = int(target * 1000 + skew - float(lead) * 1000)
-    print(f"\n开抢时刻 {at}   设备时钟偏差 {skew:+.0f} ms   "
-          f"提前量 {lead:+.2f}s（点击「立即购票」提前发出 sku 请求）")
+    #   公式与 2.0（grab2）共用 trigger.py，保证两个引擎行为一致。
+    target_dev_ms = compute_target_ms(target, skew, lead)
+    print(f"\n开抢时刻 {at}   {describe(target, skew, lead)}")
     if tiers:
         def _tag(t):
             p = t.get("price") or ""
