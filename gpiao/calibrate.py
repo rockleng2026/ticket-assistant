@@ -22,6 +22,8 @@ from pathlib import Path
 import re
 from typing import List, Optional
 
+from .uidump import dump_xml, nodes as _dump_nodes
+
 import uiautomator2 as u2
 
 from .device import Device
@@ -126,36 +128,25 @@ def list_tiers(serial: str = "b4ebadca", do_scroll: bool = False) -> dict:
         scroll_to_top(serial)
         time.sleep(0.8)
 
-    h = u.dump_hierarchy()
+    ns = _dump_nodes(dump_xml(serial))
     price_top = 0
-    for m in re.finditer(r"<node[^>]*>", h):
-        s = m.group(0)
-        rid = re.search(r'resource-id="([^"]*)"', s)
-        bb = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s)
-        if rid and rid.group(1).endswith("tv_price_name") and bb:
-            price_top = int(bb.group(2))
+    for r, _t, b in ns:
+        if r.endswith("tv_price_name"):
+            price_top = b[1]
             break
 
     tiers = []
-    for m in re.finditer(r"<node[^>]*>", h):
-        s = m.group(0)
-        rid = re.search(r'resource-id="([^"]*)"', s)
-        bb = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s)
-        if not rid or not bb:
-            continue
-        r = rid.group(1)
+    for r, txt, b in ns:
         if r.endswith("ll_perform_item"):
-            x1, y1, x2, y2 = map(int, bb.groups())
+            x1, y1, x2, y2 = b
             if price_top and y1 < price_top:
                 continue          # 场次区的卡，跳过
             tiers.append({"x": x1 + 20, "y": (y1 + y2) // 2,
                           "x1": x1, "y1": y1, "x2": x2, "y2": y2,
                           "tag": None, "sellable": True})
         elif r.endswith("tv_tag") and tiers:
-            t = re.search(r'text="([^"]*)"', s)
-            tag = t.group(1) if t else ""
-            tiers[-1]["tag"] = tag
-            if "缺货" in tag or "不可售" in tag:
+            tiers[-1]["tag"] = txt
+            if "缺货" in txt or "不可售" in txt:
                 tiers[-1]["sellable"] = False
 
     for i, t in enumerate(tiers):

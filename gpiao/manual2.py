@@ -205,6 +205,7 @@ def run_grab2(
     tiers_file: str = "",
     tier_priority: Optional[List[str]] = None,
     tier_index: int = -1,
+    button: Tuple[int, int] = (798, 2613),
     retry_on_limit: bool = True,
     retry_window: float = 20.0,
     clock_sync: bool = True,
@@ -228,6 +229,14 @@ def run_grab2(
         _shell(serial, "settings put global auto_time 1")
         _shell(serial, "settings put global auto_time_zone 1")
         print("已打开系统自动确定时间（消除设备时钟偏差）")
+
+    # 保活 + 解锁：没插着充电的机型会自动锁屏，
+    # 锁屏时点击落在锁屏界面上 = 白点
+    _shell(serial, "settings put system screen_off_timeout 2147483647")
+    _shell(serial, "svc power stayon true")
+    _shell(serial, "input keyevent KEYCODE_WAKEUP")
+    _shell(serial, "wm dismiss-keyguard")
+    _shell(serial, "input keyevent 82")
 
     skew = _clock_skew_ms(serial)
     print(f"设备时钟偏差 {skew:+d} ms（已换算进触发时刻）")
@@ -293,7 +302,7 @@ def run_grab2(
     target_dev_ms = int(target.timestamp() * 1000) + skew - int(lead * 1000)
     LOG = "/data/local/tmp/grab2.log"
     SH = "/data/local/tmp/grab2.sh"
-    BX, BY = 798, 2613
+    BX, BY = int(button[0]), int(button[1])
     pick_x = pick["x"] if pick else 0
     pick_y = pick["y"] if pick else 0
 
@@ -322,7 +331,16 @@ act() {{
 }}
 i=0
 PICKED=0
+# ★ 每次连点前先唤醒 + 解锁。
+#   很多机型（尤其没插着充电的）会自动锁屏，锁屏时 input tap
+#   落在锁屏界面上，等于白点。wm dismiss-keyguard + keyevent 82
+#   在没有密码锁的机器上直接进桌面。
 while [ $i -lt {int(taps)} ]; do
+  if [ $((i % 4)) -eq 0 ]; then
+    input keyevent KEYCODE_WAKEUP
+    wm dismiss-keyguard 2>/dev/null
+    input keyevent 82
+  fi
   echo "$(now_ms) tap$i $i" >> {LOG}
   F=""
   if [ $((i % 3)) -eq 0 ]; then

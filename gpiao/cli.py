@@ -716,6 +716,18 @@ def cmd_calibrate(args) -> int:
     return 0
 
 
+def _parse_button(text: str):
+    """解析 --button "x,y"。
+
+    默认 798,2613 是参考机（RMX5090, 1264x2780）的通用坐标；
+    其它机型要自己标：Mate 30(1080x2340) 是 682,2205。
+    """
+    if not text:
+        return (798, 2613)
+    x, y = (int(v) for v in text.replace(" ", "").split(","))
+    return (x, y)
+
+
 def cmd_grab2(args) -> int:
     """2.0 引擎入口。"""
     from .manual2 import run_grab2
@@ -734,6 +746,7 @@ def cmd_grab2(args) -> int:
         auto_sellable=bool(getattr(args, "auto_sellable", False)),
         retry_on_limit=not bool(getattr(args, "no_retry", False)),
         retry_window=float(getattr(args, "retry_window", 20.0)),
+        button=_parse_button(getattr(args, "button", "")),
         clock_sync=not bool(getattr(args, "no_clock_sync", False)),
         observe=not bool(getattr(args, "no_observe", False)),
         lead=float(getattr(args, "lead", 0.05)),
@@ -1019,6 +1032,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
     sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
     sp.add_argument("--tiers", default="", help="档位表 json（gpiao tiers / calibrate 产出）")
+    sp.add_argument("--button", default="",
+                    help="右下角主按钮坐标 x,y（默认 798,2613；Mate 30 用 682,2205）")
     sp.add_argument("--tier-index", type=int, default=-1,
                     help="直接指定第几个档位（-1 = 不指定）")
     sp.add_argument("--auto-sellable", action="store_true",
