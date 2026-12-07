@@ -1,0 +1,65 @@
+{
+  "tiers": [
+    {
+      "x": 94,
+      "y": 1293,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 0
+    },
+    {
+      "x": 94,
+      "y": 1493,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 1
+    },
+    {
+      "x": 94,
+      "y": 1693,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 2
+    },
+    {
+      "x": 94,
+      "y": 1893,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 3
+    },
+    {
+      "x": 94,
+      "y": 2093,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 4
+    },
+    {
+      "x": 94,
+      "y": 2293,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 5
+    },
+    {
+      "x": 94,
+      "y": 2526,
+      "tag": "可预约",
+      "sellable": true,
+      "index": 6
+    },
+    {
+      "x": 94,
+      "y": 2699,
+      "tag": null,
+      "sellable": true,
+      "index": 7
+    }
+  ],
+  "button": [
+    798,
+    2613
+  ],
+  "serial": "b4ebadca"
+}
