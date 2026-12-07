@@ -708,38 +708,49 @@ def build_device_script(
                 "fi",
             ]
 
-    # ---------- 提交段：无条件连点 ----------
-    # ★ 不要判断当前在哪一页：
-    #   在票价页 -> 点的是「确定」-> 进下单页 -> 后续点击自动落到「立即提交」
-    #   在下单页 -> 点的是「立即提交」
-    #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交
-    #   （2026-12-06 实测：进单了但卡在判断里，压根没提交）。
-    body += [
-        f'  echo "$(date +%s%3N) submit-phase" >> {log_path}',
-        "  j=0",
-        "  while [ $j -lt 3 ]; do",
-        f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
-        f"    input tap {bx} {by}",
-        "    j=$((j+1))",
-        "    sleep 0.22",
-        "  done",
-        # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
-        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-        '  case "$F" in',
-        "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
-        f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
-        "      ;;",
-        "    *)",
-        f'      echo "$(date +%s%3N) submit-retry" >> {log_path}',
-        "      j=0",
-        "      while [ $j -lt 5 ]; do",
-        f'        echo "$(date +%s%3N) submit$j" >> {log_path}',
-        f"        input tap {bx} {by}",
-        "        j=$((j+1))",
-        "        sleep 0.25",
-        "      done",
-        "      ;;",
-        "  esac",
-    ]
+    # ---------- 提交段 ----------
+    # ★ 没加 --submit 就**不点「立即提交」**（不生成订单）。
+    #   2026-12-07 修：老代码提交段是**无条件**加上的，
+    #   `submit` 参数只用来打印文案 —— 结果「不带 --submit 也真下单」，
+    #   跟文档里「停在提交前」完全不符（文档和代码不一致 = 会误下单）。
+    #
+    #   带 --submit 时的逻辑：**不要判断当前在哪一页**：
+    #     在票价页 -> 点的是「确定」-> 进下单页 -> 后续点击自动落到「立即提交」
+    #     在下单页 -> 点的是「立即提交」
+    #     这样即使 dumpsys 卡死判断不出来，也一定能点到提交
+    #     （2026-12-06 实测：进单了但卡在判断里，压根没提交）。
+    if submit:
+        body += [
+            f'echo "$(date +%s%3N) submit-phase" >> {log_path}',
+            "  j=0",
+            "  while [ $j -lt 3 ]; do",
+            f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
+            f"    input tap {bx} {by}",
+            "    j=$((j+1))",
+            "    sleep 0.22",
+            "  done",
+            # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
+            "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+            '  case "$F" in',
+            "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
+            f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
+            "      ;;",
+            "    *)",
+            f'      echo "$(date +%s%3N) submit-retry" >> {log_path}',
+            "      j=0",
+            "      while [ $j -lt 5 ]; do",
+            f'        echo "$(date +%s%3N) submit$j" >> {log_path}',
+            f"        input tap {bx} {by}",
+            "        j=$((j+1))",
+            "        sleep 0.25",
+            "      done",
+            "      ;;",
+            "  esac",
+        ]
+    else:
+        body += [
+            f'echo "$(date +%s%3N) stop-before-submit" >> {log_path}',
+            "  # 没有 --submit -> 停在「立即提交」之前，不生成订单",
+        ]
     body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
     return body

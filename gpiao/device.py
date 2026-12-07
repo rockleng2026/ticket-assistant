@@ -168,6 +168,11 @@ def resolve_serial(serial: Optional[str] = None, *, quiet: bool = False) -> str:
             if want in _norm(d) or want in _norm(_model_of(d)):
                 _write_last_device(d)
                 return d
+        # 指定的设备不在线，但**只有一台在线** -> 就用它
+        # （常见场景：档位表是旧设备标定的，现在只插了另一台）
+        if len(devices) == 1:
+            print(f"⚠ 指定的设备 {serial} 不在线，改用唯一在线的 {devices[0]}")
+            return devices[0]
         raise DeviceError(
             f"设备 {serial} 不在线。\n"
             f"  当前在线: {', '.join(devices) if devices else '(无)'}\n"

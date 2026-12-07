@@ -94,11 +94,24 @@ def test_pure_rapid_mode_has_no_tier_loop():
 
 
 def test_submit_phase_always_present():
-    """提交段永远要有（不然进单了也不会提交）。"""
-    for tiers in (None, TIERS):
-        s = _gen(tiers)
-        assert "submit-phase" in s
-        assert "submitted-stop" in s
+    """带 --submit 时必须有提交段。"""
+    s = _gen(TIERS, submit=True)
+    assert "submit-phase" in s
+    assert "submitted-stop" in s
+
+
+def test_no_submit_stops_before_submitting():
+    """★ 不带 --submit 就**不能**点「立即提交」（不生成订单）。
+
+    2026-12-07 修：老代码提交段是**无条件**加上的，`submit` 参数只用来
+    打印文案 —— 结果「不带 --submit 也真下单」，跟文档完全不符。
+    """
+    s = _gen(TIERS, submit=False)
+    assert "submit-phase" not in s, "不带 --submit 不该有提交段"
+    assert "submitted-stop" not in s
+    assert "stop-before-submit" in s
+    # 提交段特有的 input tap 次数不该出现（刷新兜底那一次不算）
+    assert s.count("submit-retry") == 0
 
 
 def test_isorder_alias_exists():

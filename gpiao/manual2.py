@@ -420,11 +420,13 @@ done
 #   在下单页 -> 点的是「立即提交」
 #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交。
 #   （2026-12-06 实测：进单了但卡在 activity 判断里，压根没提交。）
-echo "$(date +%s%3N) submit-phase" >> {LOG}
+"""
+    if submit:
+        body += f"""echo "$(now_ms) submit-phase" >> {LOG}
 # 先点 3 次（覆盖瞬时失败），间隔要短
 j=0
 while [ $j -lt 3 ]; do
-  echo "$(date +%s%3N) submit$j" >> {LOG}
+  echo "$(now_ms) submit$j" >> {LOG}
   input tap {BX} {BY}
   j=$((j+1))
   sleep 0.22
@@ -435,20 +437,28 @@ done
 F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)
 case "$F" in
   *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*|*tradeorder*)
-    echo "$(date +%s%3N) submitted-stop" >> {LOG}
+    echo "$(now_ms) submitted-stop" >> {LOG}
     ;;
   *)
-    echo "$(date +%s%3N) submit-retry" >> {LOG}
+    echo "$(now_ms) submit-retry" >> {LOG}
     j=0
     while [ $j -lt 5 ]; do
-      echo "$(date +%s%3N) submit$j" >> {LOG}
+      echo "$(now_ms) submit$j" >> {LOG}
       input tap {BX} {BY}
       j=$((j+1))
       sleep 0.25
     done
     ;;
 esac
-echo "$(date +%s%3N) t-end" >> {LOG}
+"""
+    else:
+        # ★ 没加 --submit -> **不点「立即提交」**，停在提交前（不生成订单）。
+        #   2026-12-07 修：老代码提交段是无条件加上的，
+        #   `submit` 参数只用来打印文案 -> 「不带 --submit 也真下单」。
+        body += f"""echo "$(now_ms) stop-before-submit" >> {LOG}
+# 没有 --submit -> 停在「立即提交」之前，不生成订单
+"""
+    body += f"""echo "$(now_ms) t-end" >> {LOG}
 """
 
     print(f"\n开抢时刻 {at}   提前量 {lead:.2f}s   设备端目标 {target_dev_ms}")

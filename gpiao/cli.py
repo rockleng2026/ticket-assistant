@@ -851,9 +851,20 @@ def cmd_grab2(args) -> int:
     prio = []
     if getattr(args, "tier_priority", ""):
         prio = [p.strip() for p in args.tier_priority.replace("，", ",").split(",") if p.strip()]
+
+    # ★ 设备选择：给了 --tiers 就用档位表里的 serial（多设备并行时各打各的）
+    serial = args.serial
+    tiers_file = getattr(args, "tiers", "") or ""
+    if not serial and tiers_file:
+        from .tiersfile import serial_of_tiers_file
+        hinted = serial_of_tiers_file(tiers_file)
+        if hinted:
+            print(f"按档位表推断设备: {hinted}")
+            serial = hinted
+
     return run_grab2(
         at=args.at,
-        serial=resolve_serial(args.serial),
+        serial=resolve_serial(serial),
         show=args.show or "",
         submit=bool(args.submit),
         tiers_file=getattr(args, "tiers", "") or "",
@@ -896,9 +907,22 @@ def cmd_manual(args) -> int:
     if getattr(args, "button", None):
         button = _parse_button(args.button)
 
+    # ★ 设备选择：**档位表里记着是哪台设备标定的**，
+    #   所以给了 --tiers 就用它 —— 多设备并行时两条命令各打各的，
+    #   不会都落到「上次那台」上（2026-12-07 实测踩过：
+    #   两条命令都连到 Mate30，第二条把第一条的脚本覆盖了）。
+    serial = args.serial
+    tiers_file = getattr(args, "tiers", "") or ""
+    if not serial and tiers_file:
+        from .tiersfile import serial_of_tiers_file
+        hinted = serial_of_tiers_file(tiers_file)
+        if hinted:
+            print(f"按档位表推断设备: {hinted}")
+            serial = hinted
+
     return run_manual_grab(
         at=at,
-        serial=resolve_serial(args.serial),
+        serial=resolve_serial(serial),
         show=args.show or "",
         submit=bool(args.submit),
         button=button,

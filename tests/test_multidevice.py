@@ -76,13 +76,23 @@ def test_resolve_serial_stale_last_used_falls_back_to_error(monkeypatch):
 
 
 def test_resolve_serial_explicit_offline_gives_hint(monkeypatch):
-    """显式指定但不在线 -> 报错要列出在线设备（而不是 u2 的原始 traceback）。"""
-    monkeypatch.setattr(dev_mod, "ensure_device", lambda: ["b4ebadca"])
+    """显式指定但不在线，且**有多台在线** -> 报错要列出在线设备。
+
+    （只有一台在线时改成「就用它」并警告 —— 常见场景：档位表是旧设备标定的。）
+    """
+    monkeypatch.setattr(dev_mod, "ensure_device",
+                        lambda: ["b4ebadca", "OTHER-DEVICE"])
     with pytest.raises(DeviceError) as e:
         resolve_serial("XPL0220104002477")
     msg = str(e.value)
     assert "XPL0220104002477" in msg
     assert "b4ebadca" in msg, "要告诉用户现在哪台是在线的"
+
+
+def test_resolve_serial_offline_falls_back_to_only_online(monkeypatch):
+    """指定的设备不在线，但只有一台在线 -> 就用它（并警告）。"""
+    monkeypatch.setattr(dev_mod, "ensure_device", lambda: ["b4ebadca"])
+    assert resolve_serial("XPL0220104002477") == "b4ebadca"
 
 
 def test_resolve_serial_by_model_name(monkeypatch):
