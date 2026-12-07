@@ -363,18 +363,16 @@ while : ; do
   if [ $D -gt 40 ]; then sleep 0.02; fi
 done
 act() {{
-  # ★★ 2026-12-07 22:55 修：**开售瞬间 dumpsys 会卡死**。
-  #   老写法 `timeout 1 dumpsys window | grep -m1 ...`：
-  #     · timeout 只杀 dumpsys，grep 还挂在管道上等 -> 整个脚本卡死
-  #     · dumpsys 卡在不可中断态时 SIGTERM 也杀不掉
-  #   改成：**后台跑 -> 落文件 -> 到点 kill -9 -> 读文件**
-  #     grep 读的是**文件**（不会阻塞在管道上），必定返回。
-  #   老设备（Mate 9 / Android 6~7 的 toybox）没有 timeout，
-  #   正好也不需要了。
+  # ★★ 2026-12-07 22:55 / 23:05 两次实测修：**开售瞬间 dumpsys 会卡死**。
+  #   演进：
+  #     v1 `timeout 1 dumpsys | grep`     -> grep 卡在管道上 -> 脚本卡死
+  #     v2 `dumpsys & ; kill -9 ; wait $P` -> dumpsys 卡在不可中断态时 kill 不掉
+  #                                       -> **wait 永远阻塞**（23:05 实测又卡了）
+  #     v3 **绝不 wait** -> 只 sleep 固定时间再读文件，act() 必定返回。
+  #   老设备（Mate 9 / toybox）没有 timeout，正好也不需要了。
   dumpsys window > /data/local/tmp/gpiao-dw.txt 2>/dev/null &
-  P=$!
-  ( sleep 0.6; kill -9 $P 2>/dev/null ) &
-  wait $P 2>/dev/null
+  ( sleep 0.5; kill -9 $! 2>/dev/null ) &
+  sleep 0.55
   grep -m1 mCurrentFocus /data/local/tmp/gpiao-dw.txt 2>/dev/null
 }}
 i=0

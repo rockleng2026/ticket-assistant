@@ -560,17 +560,19 @@ def build_device_script(
         #   case 永远匹配不到 *NcovSkuActivity*，于是每次都走 rebuy 分支
         #   （2026-12-07 实测：日志里全是 rebuy，档位一次都没点过）。
         "act() {",
-        # ★★ 2026-12-07 22:55 修：**开售瞬间 dumpsys 会卡死**。
-        #   老写法 `timeout 1 dumpsys window | grep -m1 ...`：
-        #     · timeout 只杀 dumpsys，grep 还挂在管道上等 -> 整个脚本卡死
-        #       （实测两台都停在 step-buy 后 8 秒没动）
-        #     · dumpsys 卡在不可中断态时 SIGTERM 也杀不掉
-        #   改成：**后台跑 -> 落文件 -> 到点 kill -9 -> 读文件**
-        #     这样 grep 读的是**文件**（不会阻塞在管道上），必定返回。
+        # ★★ 2026-12-07 22:55 / 23:05 两次实测修：**开售瞬间 dumpsys 会卡死**。
+        #   演进过程：
+        #     v1 `timeout 1 dumpsys | grep`      -> grep 卡在管道上，整个脚本卡死
+        #     v2 `dumpsys & ; kill -9 ; wait $P`  -> dumpsys 卡在**不可中断态(D state)**时
+        #                                        kill -9 也杀不掉 -> **wait 永远阻塞**，
+        #                                        还是卡死（23:05 实测两台又停在 step-buy）
+        #     v3 **绝不 wait**                   -> 只 sleep 固定时间，然后读文件。
+        #        读文件永远不会阻塞 -> act() 必定返回（最多 0.6s）。
+        #   F 可能是空（dumpsys 没写完）-> case 走默认分支，**照样点右下角**
+        #   （三页的右下角是同一个坐标，盲点不会出错）。
         "  dumpsys window > /data/local/tmp/gpiao-dw.txt 2>/dev/null &",
-        "  P=$!",
-        "  ( sleep 0.6; kill -9 $P 2>/dev/null ) &",
-        "  wait $P 2>/dev/null",
+        "  ( sleep 0.5; kill -9 $! 2>/dev/null ) &",
+        "  sleep 0.55",
         "  grep -m1 mCurrentFocus /data/local/tmp/gpiao-dw.txt 2>/dev/null",
         "}",
         # isorder 只问「是不是下单页」，返回码语义（纯连点模式的刷新兜底用它）
@@ -671,7 +673,11 @@ def build_device_script(
             f'        echo "$(date +%s%3N) confirm r$R" >> {log_path}',
             f"        input tap {bx} {by}",
             "        ;;",
-            # 详情页/其它：点「立即购票」（被弹回详情页时重新排队）
+            # 详情页/其它/**F 为空（dumpsys 没返回）**：
+            #   点「立即购票」（被弹回详情页时重新排队）。
+            #   ★ F 为空时也**点档位**：三页的右下角是同一个坐标，
+            #     盲点右下角不会出错；而档位坐标在非票价页是空白区，无害。
+            #     这样即使 dumpsys 拿不到页面名，流程也能往前走。
             "      *)",
             f'        echo "$(date +%s%3N) rebuy r$R" >> {log_path}',
             f"        input tap {bx} {by}",
