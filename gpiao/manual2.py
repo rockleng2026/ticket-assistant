@@ -353,7 +353,10 @@ def run_grab2(
 T={target_dev_ms}
 """
     body += COMPAT_SNIPPET
-    body += f"""while : ; do
+    # ★ 心跳：脚本一启动就写一行 —— 一眼就能看出脚本起没起
+    #   （1.0 manual 那边因为缺这个，RMX5090 白等了 24 分钟）
+    body += f"""echo "$(now_ms) script-armed" >> {LOG}
+while : ; do
   N=$(now_ms)
   [ $N -ge $T ] && break
   D=$((T-N))
@@ -471,6 +474,18 @@ echo "$(date +%s%3N) t-end" >> {LOG}
     if not m or int(m.group(1)) != target_dev_ms:
         print("✗ 下发校验失败：设备端目标时刻不对")
         return 3
+
+    # ★ 心跳校验：脚本一启动就会写 "script-armed"。
+    #   没有它 = 脚本**根本没跑起来**（1.0 manual 那边因为缺这个，
+    #   RMX5090 白等了 24 分钟还以为部署成功了）。
+    time.sleep(0.5)
+    log_now = _shell(serial, f"cat {LOG}")
+    if "script-armed" not in log_now:
+        print("✗ 下发校验失败：脚本没写心跳（script-armed）—— 脚本没真正跑起来")
+        print(f"   日志内容: {log_now.strip()[:200] or '(空)'}")
+        print("   手机可能息屏/锁屏、或 adb 连接不稳 —— 重新插线后再试")
+        return 3
+
     print("✓ 设备端脚本已下发并校验通过"
           f"（目标 {target_dev_ms}，距触发 {(target_dev_ms - int(_shell(serial, 'date +%s%3N')))/1000:.1f}s）")
 

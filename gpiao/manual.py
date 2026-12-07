@@ -336,150 +336,16 @@ def run_manual_grab(
     # ---------------- 下发设备端连点脚本 ----------------
     log_path = "/data/local/tmp/manual-grab.log"
     script_path = "/data/local/tmp/manual-grab.sh"
-    # ★ 核心：三个页面的主按钮在**同一个位置**（右下角），所以
-    #   从 T0 开始对这一个坐标**一路连点**就行：
-    #     点「立即购票」-> 票价页 -> 点「确定」-> 下单页 -> 点「立即提交」
-    #   页面一变，按钮就变了，连点自动就打到下一个按钮上。
-    #
-    #   为什么要连点而不是等固定时间：票价页/下单页是 H5+canvas 渲染，
-    #   渲染完成的时刻不确定（实测 0.6s 不够，会点空）。
-    #   连点保证「渲染好的那一瞬间」一定能点到。
-    #
-    #   连点会跨过「立即提交」—— 所以脚本自己盯一下当前 Activity：
-    #   到了下单页，没开 --submit 就收手（停在提交前）；
-    #   开了 --submit 就继续点，命中「立即提交」。
-    body = [
-        "#!/system/bin/sh",
-        f"T={target_dev_ms}",
-        # 末段自旋对齐：sleep 在 toybox 上过冲能到几十毫秒
-        "while : ; do",
-        "  N=$(date +%s%3N)",
-        "  [ $N -ge $T ] && break",
-        "  D=$((T-N))",
-        "  if [ $D -gt 40 ]; then sleep 0.02; fi",
-        "done",
-        # 判断当前是否已在下单页
-        "isorder() {",
-        # ★ 必须加 timeout：dumpsys window 在有弹窗/多窗口时会卡住，
-        #   脚本卡在 F=$(isorder) 就永远走不到提交段
-        #   （2026-12-06 实测：已经进单了，但卡在判断里，压根没提交）。
-        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-        '  case "$F" in *DmOrderActivity*|*ultron.view.activity*) return 0;; esac',
-        "  return 1",
-        "}",
-    ]
-
-    if tiers:
-        # ---------- 阶梯式：先吃自动勾选的红利，不行再逐个换档 ----------
-        body += [
-            f'echo "$(date +%s%3N) step-buy" >> {log_path}',
-            f"input tap {bx} {by}",
-            f"sleep {sku_settle:.3f}",
-            # 第一次直接点「确定」——如果大麦自动勾选了预约的档位，这一下就成了
-            f'echo "$(date +%s%3N) step-confirm0" >> {log_path}',
-            f"input tap {bx} {by}",
-            f"sleep {ladder_gap:.3f}",
-            "if ! isorder; then",
-        ]
-        for t in tiers:
-            body += [
-                f'  echo "$(date +%s%3N) step-tier{t.get("price") or t.get("index", 0)}" >> {log_path}',
-                f"  input tap {int(t['x'])} {int(t['y'])}",
-                f"  sleep {ladder_gap:.3f}",
-                f'  echo "$(date +%s%3N) step-confirm{t.get("price") or t.get("index", 0)}" >> {log_path}',
-                f"  input tap {bx} {by}",
-                f"  sleep {ladder_gap:.3f}",
-                "  if isorder; then break; fi",
-            ]
-        body += ["fi"]
-    else:
-        # ---------- 纯连点：一个坐标一路点到底 ----------
-        # ★ 分段式：按当前 Activity 决定这一刀该点什么。
-        #
-        #   纯连点的致命缺陷：详情页的「立即购票」和票价页的「确定」
-        #   在**同一个坐标**，连点会在两页之间反复横跳，每跳一次
-        #   票价页的自动勾选就被重置 -> 「确定」一直无效，
-        #   直到某一刀恰好撞上「勾选已完成 + 页面正停在票价页」才进单
-        #   （2026-12-04 汪苏泷实测：进单时刻 +2530ms，就是这么撞上的）。
-        #
-        #   改成看 Activity 决策：
-        #     在票价页 -> 点「确定」（密集，勾选一完成立刻命中）
-        #     在详情页 -> 点「立即购票」（重新进票价页）
-        #     在下单页 -> 跳出，进入提交阶段
-        body += [
-            "i=0",
-            "while [ $i -lt %d ]; do" % int(taps),
-            f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
-            "  F=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-            '  case "$F" in',
-            "    *DmOrderActivity*|*ultron.view.activity*)",
-            "      break",
-            "      ;;",
-            "    *NcovSkuActivity*|*sku*|*SeatActivity*)",
-            f"      input tap {bx} {by}",
-            "      ;;",
-            "    *)",
-            f"      input tap {bx} {by}",
-            "      ;;",
-            "  esac",
-            "  i=$((i+1))",
-            f"  sleep {tap_interval:.3f}",
-            "done",
-        ]
-        if refresh_before_confirm:
-            # ★ 开售后**刷新一次票价页**。
-            #   大麦的 sku 接口在开售瞬间可能还返回开售前的数据
-            #   （页面是「预约想看场次/票档」形态、没有选中态），
-            #   下拉刷新让 App 重新拉一次库存 —— 这时才是开售后的数据，
-            #   大麦也才会自动勾上预约的场次/票档/数量。
-            body += [
-                "if ! isorder; then",
-                f'  echo "$(date +%s%3N) refresh" >> {log_path}',
-                # 从下往上滑 = 触发下拉刷新
-                "  input swipe 632 2200 632 1100 260",
-                "  sleep 0.9",
-                f'  echo "$(date +%s%3N) confirm-after-refresh" >> {log_path}',
-                f"  input tap {bx} {by}",
-                "  sleep 0.35",
-                "fi",
-            ]
-
-    # ---------- 提交段：无条件连点 ----------
-    # ★ 不要判断当前在哪一页：
-    #   在票价页 -> 点的是「确定」-> 进下单页 -> 后续点击自动落到「立即提交」
-    #   在下单页 -> 点的是「立即提交」
-    #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交
-    #   （2026-12-06 实测：进单了但卡在判断里，压根没提交）。
-    body += [
-        f'  echo "$(date +%s%3N) submit-phase" >> {log_path}',
-        "  j=0",
-        "  while [ $j -lt 3 ]; do",
-        f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
-        f"    input tap {bx} {by}",
-        "    j=$((j+1))",
-        "    sleep 0.22",
-        "  done",
-        # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
-        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
-        '  case "$F" in',
-        "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
-        f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
-        "      ;;",
-        "    *)",
-        f'      echo "$(date +%s%3N) submit-retry" >> {log_path}',
-        "      j=0",
-        "      while [ $j -lt 5 ]; do",
-        f'        echo "$(date +%s%3N) submit$j" >> {log_path}',
-        f"        input tap {bx} {by}",
-        "        j=$((j+1))",
-        "        sleep 0.25",
-        "      done",
-        "      ;;",
-        "  esac",
-    ]
-    body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
+    body = build_device_script(
+        tiers=tiers, bx=bx, by=by, target_dev_ms=target_dev_ms,
+        log_path=log_path, taps=taps, tap_interval=tap_interval,
+        sku_settle=sku_settle, ladder_gap=ladder_gap, submit=submit,
+        refresh_before_confirm=refresh_before_confirm,
+    )
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
+
+
     Path(local).parent.mkdir(parents=True, exist_ok=True)
     io.open(local, "w", encoding="utf-8", newline="\n").write("\n".join(body) + "\n")
     subprocess.run(["adb", "-s", serial, "shell", f"rm -f {log_path}"],
@@ -507,18 +373,42 @@ def run_manual_grab(
         return 3
 
     # 进程是否真的起来了（Android 的 ps -A 不带命令行，得扫 /proc）
+    #
+    # ★ 2026-12-07 修：老写法是扫 `/proc/*/cmdline` 找 `*manual-grab*`，
+    #   但**这条检查命令自己的 cmdline 里就含 "manual-grab"** ->
+    #   永远匹配到自己 -> 检查**永远是「通过」**。
+    #   结果 2026-12-07 RMX5090 上脚本压根没起来，PC 端却报
+    #   「已下发并校验通过」，白等了 24 分钟。
+    #   现在改成：只认**精确的脚本路径**，并排除掉自己这条命令。
     try:
         r = subprocess.run(
             ["adb", "-s", serial, "shell",
              "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
-             "case \"$c\" in *manual-grab*) echo \"$c\";; esac; done"],
+             f'case "$c" in *{script_path}*) echo "$c";; esac; done'],
             capture_output=True, text=True, timeout=20,
         )
-        alive = "manual-grab" in (r.stdout or "")
+        alive = script_path in (r.stdout or "")
     except Exception:  # noqa: BLE001
         alive = False
     if not alive:
         print("✗ 下发校验失败：设备上没找到脚本进程")
+        print(f"   期望进程 cmdline 里含: {script_path}")
+        print("   手机可能息屏/锁屏、或 adb 连接不稳 —— 重新插线后再试")
+        return 3
+
+    # ★ 心跳校验：脚本一启动就会写 "script-armed" 这一行。
+    #   没有它就说明脚本**根本没起来**（哪怕进程检查过了）。
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell", f"cat {log_path}"],
+            capture_output=True, text=True, timeout=15,
+        )
+        has_heartbeat = "script-armed" in (r.stdout or "")
+    except Exception:  # noqa: BLE001
+        has_heartbeat = False
+    if not has_heartbeat:
+        print("✗ 下发校验失败：脚本没写心跳（script-armed）—— 脚本没真正跑起来")
+        print(f"   日志内容: {(r.stdout or '').strip()[:200] or '(空)'}")
         return 3
     if f"input tap {bx} {by}" not in got and bx:  # 坐标不在前 3 行就算了，另行校验
         pass
@@ -609,3 +499,247 @@ def run_manual_grab(
     if not submit:
         print("\n（没点「立即提交」—— 订单未生成，脚本按要求停在提交前）")
     return 0
+
+
+# --------------------------------------------------------------------------- #
+# 设备端脚本生成
+# --------------------------------------------------------------------------- #
+
+# ★ 核心：三个页面的主按钮在**同一个位置**（右下角），所以
+#   从 T0 开始对这一个坐标**一路连点**就行：
+#     点「立即购票」-> 票价页 -> 点「确定」-> 下单页 -> 点「立即提交」
+#   页面一变，按钮就变了，连点自动就打到下一个按钮上。
+#
+#   为什么要连点而不是等固定时间：票价页/下单页是 H5+canvas 渲染，
+#   渲染完成的时刻不确定（实测 0.6s 不够，会点空）。
+#   连点保证「渲染好的那一瞬间」一定能点到。
+#
+#   连点会跨过「立即提交」—— 所以脚本自己盯一下当前 Activity：
+#   到了下单页，没开 --submit 就收手（停在提交前）；
+#   开了 --submit 就继续点，命中「立即提交」。
+def build_device_script(
+    tiers: Optional[List[Dict[str, Any]]],
+    bx: int,
+    by: int,
+    target_dev_ms: int,
+    log_path: str = "/data/local/tmp/manual-grab.log",
+    taps: int = 20,
+    tap_interval: float = 0.05,
+    sku_settle: float = 0.60,
+    ladder_gap: float = 0.16,
+    submit: bool = False,
+    refresh_before_confirm: bool = True,
+) -> List[str]:
+    """生成设备端脚本的行。
+
+    抽出来是为了**能单测**（2026-12-07 王赫野场失败后加的）。
+    """
+    body = [
+        "#!/system/bin/sh",
+        f"T={target_dev_ms}",
+        # ★ 心跳：脚本**一启动**就写一行。
+        #   之前只在真正执行时写日志，导致「脚本没起来」和「脚本起来了但没触发」
+        #   分不开（2026-12-07 RMX5090 就是这样白等的）。
+        #   有这行，`cat manual-grab.log` 一眼就能看出脚本到底起没起。
+        f'echo "$(date +%s%3N) script-armed" >> {log_path}',
+        # 末段自旋对齐：sleep 在 toybox 上过冲能到几十毫秒
+        "while : ; do",
+        "  N=$(date +%s%3N)",
+        "  [ $N -ge $T ] && break",
+        "  D=$((T-N))",
+        "  if [ $D -gt 40 ]; then sleep 0.02; fi",
+        "done",
+        f'echo "$(date +%s%3N) fired" >> {log_path}',
+        # ★ act() 必须**输出页面名**（stdout），不能只返回码！
+        #   之前写成「返回 0/1」+ 调用处 `F=$(act)` —— F 拿到的是 "0"/"1"，
+        #   case 永远匹配不到 *NcovSkuActivity*，于是每次都走 rebuy 分支
+        #   （2026-12-07 实测：日志里全是 rebuy，档位一次都没点过）。
+        "act() {",
+        # 必须加 timeout：dumpsys window 在有弹窗/多窗口时会卡住，
+        # 脚本卡在 F=$(act) 就永远走不到提交段
+        # （2026-12-06 实测：已经进单了，但卡在判断里，压根没提交）。
+        "  timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus",
+        "}",
+        # isorder 只问「是不是下单页」，返回码语义（纯连点模式的刷新兜底用它）
+        "isorder() {",
+        '  case "$(act)" in *DmOrderActivity*|*ultron.view.activity*) return 0;; esac',
+        "  return 1",
+        "}",
+    ]
+
+    if tiers:
+        # ---------- 档位模式：状态机 + 重试 ----------
+        # ★ 2026-12-07 修（Mate30 王赫野场实测失败）：
+        #   老逻辑是**固定流水线**：点立即购票 -> 睡 0.6s -> 点确定 ->
+        #   点档位 -> 点确定 -> 提交。每步只点 1~2 次。
+        #   而开抢瞬间「详情页->票价页」实测要 500~2500ms（大麦服务端拥塞），
+        #   0.6s 时票价页还没渲染完 -> 「确定」点空 -> 后面全点空 ->
+        #   整条链走完就放弃（实测 T0+3.98s 就 t-end，停在票价页）。
+        #
+        #   改成**状态机循环**（和 2.0 grab2 一样的思路）：
+        #     每轮看当前页面，在哪页就点那页该点的地方，
+        #     没进单就继续下一轮，直到进单或轮数用完。
+        #   票价页没渲染完 -> 这一轮点空，下一轮还在票价页 -> 继续点，
+        #   渲染好的那一刻必然命中。
+        #
+        #   档位顺序：先吃大麦自动勾选的红利（不点档位直接点确定），
+        #   不行再按 --tier-index 指定的档位来。
+        tier_list = " ".join(f"{int(t['x'])}:{int(t['y'])}" for t in tiers)
+        # 每档给多少轮机会（渲染慢 + 抢手都要）。
+        # ★ 至少 5 轮 —— 实测「详情页->票价页」要 500~2500ms，
+        #   2~3 轮可能全点空（2026-12-07 Mate30 就是 3 轮全空）。
+        per_tier = max(5, int(round(20.0 / max(len(tiers), 1))))
+        body += [
+            f'echo "$(date +%s%3N) step-buy" >> {log_path}',
+            f"input tap {bx} {by}",
+            "ORDERED=0",
+            "for TP in " + tier_list + "; do",
+            "  [ $ORDERED -eq 1 ] && break",
+            "  TX=${TP%%:*}",
+            "  TY=${TP##*:}",
+            "  R=0",
+            f"  while [ $R -lt {per_tier} ]; do",
+            "    R=$((R+1))",
+            "    F=$(act)",
+            '    case "$F" in',
+            "      *DmOrderActivity*|*ultron.view.activity*)",
+            "        ORDERED=1",
+            f'        echo "$(date +%s%3N) reached-order" >> {log_path}',
+            "        break",
+            "        ;;",
+            # 在票价页：先点一次「确定」吃大麦自动勾选的红利
+            #（预约配对了的话这一下就成了，根本不用点档位）
+            "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
+            f'        echo "$(date +%s%3N) confirm-auto r$R" >> {log_path}',
+            f"        input tap {bx} {by}",
+            "        sleep 0.16",
+            # 没进单 -> 再点目标档位 + 再点确定
+            "        F=$(act)",
+            '        case "$F" in',
+            "          *DmOrderActivity*|*ultron.view.activity*)",
+            "            ORDERED=1",
+            f'            echo "$(date +%s%3N) reached-order r$R" >> {log_path}',
+            "            break",
+            "            ;;",
+            "        esac",
+            f'        echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
+            f"        input tap $TX $TY",
+            "        sleep 0.24",
+            f'        echo "$(date +%s%3N) confirm r$R" >> {log_path}',
+            f"        input tap {bx} {by}",
+            "        ;;",
+            # 详情页/其它：点「立即购票」（被弹回详情页时重新排队）
+            "      *)",
+            f'        echo "$(date +%s%3N) rebuy r$R" >> {log_path}',
+            f"        input tap {bx} {by}",
+            "        ;;",
+            "    esac",
+            "    sleep 0.08",
+            "  done",
+            "done",
+        ]
+        if refresh_before_confirm:
+            # ★ 档位模式也要有下拉刷新兜底：
+            #   开售瞬间大麦的 sku 接口可能还返回**开售前**的数据
+            #   （页面是「预约想看场次/票档」形态、**没有选中态**，
+            #    「确定」点了没用）。下拉刷新让 App 重新拉库存。
+            #   2026-12-07 Mate30 王赫野实测：停在票价页不动，
+            #   很可能就是这个原因（拿回的是预约态数据）。
+            body += [
+                "if [ $ORDERED -eq 0 ]; then",
+                f'  echo "$(date +%s%3N) refresh" >> {log_path}',
+                # 从下往上滑 = 触发下拉刷新
+                f"  input swipe {int(bx)} {int(by * 0.86)} {int(bx)} {int(by * 0.47)} 260",
+                "  sleep 0.9",
+                f'  echo "$(date +%s%3N) confirm-after-refresh" >> {log_path}',
+                f"  input tap {bx} {by}",
+                "  sleep 0.35",
+                "fi",
+            ]
+    else:
+        # ---------- 纯连点：一个坐标一路点到底 ----------
+        # ★ 分段式：按当前 Activity 决定这一刀该点什么。
+        #
+        #   纯连点的致命缺陷：详情页的「立即购票」和票价页的「确定」
+        #   在**同一个坐标**，连点会在两页之间反复横跳，每跳一次
+        #   票价页的自动勾选就被重置 -> 「确定」一直无效，
+        #   直到某一刀恰好撞上「勾选已完成 + 页面正停在票价页」才进单
+        #   （2026-12-04 汪苏泷实测：进单时刻 +2530ms，就是这么撞上的）。
+        #
+        #   改成看 Activity 决策：
+        #     在票价页 -> 点「确定」（密集，勾选一完成立刻命中）
+        #     在详情页 -> 点「立即购票」（重新进票价页）
+        #     在下单页 -> 跳出，进入提交阶段
+        body += [
+            "i=0",
+            "while [ $i -lt %d ]; do" % int(taps),
+            f'  echo "$(date +%s%3N) tap$i" >> {log_path}',
+            "  F=$(act)",
+            '  case "$F" in',
+            "    *DmOrderActivity*|*ultron.view.activity*)",
+            "      break",
+            "      ;;",
+            "    *NcovSkuActivity*|*sku*|*SeatActivity*)",
+            f"      input tap {bx} {by}",
+            "      ;;",
+            "    *)",
+            f"      input tap {bx} {by}",
+            "      ;;",
+            "  esac",
+            "  i=$((i+1))",
+            f"  sleep {tap_interval:.3f}",
+            "done",
+        ]
+        if refresh_before_confirm:
+            # ★ 开售后**刷新一次票价页**。
+            #   大麦的 sku 接口在开售瞬间可能还返回开售前的数据
+            #   （页面是「预约想看场次/票档」形态、没有选中态），
+            #   下拉刷新让 App 重新拉一次库存 —— 这时才是开售后的数据，
+            #   大麦也才会自动勾上预约的场次/票档/数量。
+            body += [
+                "if ! isorder; then",
+                f'  echo "$(date +%s%3N) refresh" >> {log_path}',
+                # 从下往上滑 = 触发下拉刷新
+                "  input swipe 632 2200 632 1100 260",
+                "  sleep 0.9",
+                f'  echo "$(date +%s%3N) confirm-after-refresh" >> {log_path}',
+                f"  input tap {bx} {by}",
+                "  sleep 0.35",
+                "fi",
+            ]
+
+    # ---------- 提交段：无条件连点 ----------
+    # ★ 不要判断当前在哪一页：
+    #   在票价页 -> 点的是「确定」-> 进下单页 -> 后续点击自动落到「立即提交」
+    #   在下单页 -> 点的是「立即提交」
+    #   这样即使 dumpsys 卡死判断不出来，也一定能点到提交
+    #   （2026-12-06 实测：进单了但卡在判断里，压根没提交）。
+    body += [
+        f'  echo "$(date +%s%3N) submit-phase" >> {log_path}',
+        "  j=0",
+        "  while [ $j -lt 3 ]; do",
+        f'    echo "$(date +%s%3N) submit$j" >> {log_path}',
+        f"    input tap {bx} {by}",
+        "    j=$((j+1))",
+        "    sleep 0.22",
+        "  done",
+        # ★ 收手检查：订单生成后会跳支付页，继续点可能点到「取消订单」
+        "  F=$(timeout 1 dumpsys window 2>/dev/null | grep -m1 mCurrentFocus)",
+        '  case "$F" in',
+        "    *DmOrderActivity*|*ultron.view.activity*|*PayActivity*|*OrderDetail*)",
+        f'      echo "$(date +%s%3N) submitted-stop" >> {log_path}',
+        "      ;;",
+        "    *)",
+        f'      echo "$(date +%s%3N) submit-retry" >> {log_path}',
+        "      j=0",
+        "      while [ $j -lt 5 ]; do",
+        f'        echo "$(date +%s%3N) submit$j" >> {log_path}',
+        f"        input tap {bx} {by}",
+        "        j=$((j+1))",
+        "        sleep 0.25",
+        "      done",
+        "      ;;",
+        "  esac",
+    ]
+    body += [f'echo "$(date +%s%3N) t-end" >> {log_path}']
+    return body
