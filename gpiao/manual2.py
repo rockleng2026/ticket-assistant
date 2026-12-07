@@ -478,6 +478,18 @@ esac
     _shell(serial, f"rm -f {LOG}")
     subprocess.run(["adb", "-s", serial, "push", local, SH], capture_output=True, timeout=25)
     _shell(serial, f"chmod 755 {SH}")
+
+    # ★★ 下发前**语法自检**（`sh -n` 只解析不执行）。
+    #   2026-12-07 教训：1.0 那边脚本语法错误（case 分支被复制了一份），
+    #   脚本第 40 行就退出 —— 表现和「dumpsys 卡死」一模一样，
+    #   白排查了三轮。所以两边都加这道保险。
+    chk = _shell(serial, f"sh -n {SH}")
+    if chk.strip():
+        print("✗ 设备端脚本**语法错误**，已中止（不部署，免得白等）")
+        print(f"   {chk.strip()}")
+        print(f"   本地文件: {local}")
+        return 3
+
     subprocess.run(["adb", "-s", serial, "shell", f"nohup {SH} >/dev/null 2>&1 &"],
                    capture_output=True, timeout=10)
     time.sleep(0.8)

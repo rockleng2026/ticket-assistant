@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from gpiao import manual
 
 TIERS = [
@@ -124,6 +126,51 @@ def test_no_submit_stops_before_submitting():
     assert "stop-before-submit" in s
     # 提交段特有的 input tap 次数不该出现（刷新兜底那一次不算）
     assert s.count("submit-retry") == 0
+
+
+def test_script_has_no_syntax_error():
+    """★ 生成的脚本必须**语法正确**。
+
+    2026-12-07 22:55/23:05/23:11 连着三次卡在 step-buy，
+    原因是我编辑时把 case 分支复制了一份 ->
+    `syntax error: unexpected ')'` -> **脚本第 40 行就退出了**，
+    表现和「dumpsys 卡死」一模一样，白排查了三轮。
+    """
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+
+    if os.name == "nt":
+        # Windows 上的 sh 是 WSL 别名，不可靠；
+        # 真正的语法保险是**设备端 `sh -n` 自检**（部署前跑，语法错就不下发）
+        pytest.skip("Windows 上没有可靠的 POSIX sh，改由设备端 sh -n 自检把关")
+
+    sh = shutil.which("sh") or shutil.which("bash")
+    if not sh:
+        pytest.skip("没有 sh 可用")
+    for tiers in (None, TIERS):
+        s = _gen(tiers)
+        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False,
+                                         encoding="utf-8", newline="\n") as f:
+            f.write(s)
+            path = f.name
+        try:
+            r = subprocess.run([sh, "-n", path], capture_output=True,
+                               timeout=15)
+            err = (r.stderr or b"").decode("utf-8", "replace").strip()
+            assert r.returncode == 0, f"脚本语法错误: {err}"
+        finally:
+            os.unlink(path)
+
+
+def test_case_branches_not_duplicated():
+    """case 的模式分支不能重复（重复 -> syntax error）。"""
+    s = _gen(TIERS)
+    assert s.count("*NcovSkuActivity*|*sku*|*SeatActivity*)") == 1
+    # 下单页分支出现在：主 case / isorder / 提交段收手检查
+    assert s.count("*DmOrderActivity*|*ultron.view.activity*)") >= 2
 
 
 def test_isorder_alias_exists():

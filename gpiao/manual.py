@@ -359,6 +359,27 @@ def run_manual_grab(
                    capture_output=True, timeout=20, check=False)
     subprocess.run(["adb", "-s", serial, "shell", f"chmod 755 {script_path}"],
                    capture_output=True, timeout=10, check=False)
+
+    # ★★ 下发前**语法自检**：`sh -n` 只解析不执行。
+    #   2026-12-07 22:55/23:05/23:11 连着三次卡在 step-buy，
+    #   原因是我编辑代码时把 case 分支复制了一份 ->
+    #   `syntax error: unexpected ')'` -> **脚本第 40 行就退出了**，
+    #   一直误以为是 dumpsys 卡死（改了三次 act()）。
+    #   这个自检能在下发前就抓到任何语法错误。
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell", f"sh -n {script_path}"],
+            capture_output=True, text=True, timeout=15,
+        )
+        err = ((r.stdout or "") + (r.stderr or "")).strip()
+    except Exception:  # noqa: BLE001
+        err = ""
+    if err:
+        print("✗ 设备端脚本**语法错误**，已中止（不部署，免得白等）")
+        print(f"   {err}")
+        print(f"   本地文件: {local}")
+        return 3
+
     subprocess.run(["adb", "-s", serial, "shell", f"nohup {script_path} >/dev/null 2>&1 &"],
                    capture_output=True, timeout=10, check=False)
 
@@ -633,7 +654,6 @@ def build_device_script(
             #   22:30 实测：Mate30 进了 ¥880（预约的档）而不是指定的第 3 档。
             #   （RMX5090 进了正确的 ¥680，只是因为它预约的档恰好不可售。）
             #   只有**阶梯式**（多档降级）才先吃红利 —— 那时第一档本来就该试自动勾选。
-            "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
         ]
         if ladder:
             body += [
