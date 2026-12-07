@@ -672,7 +672,12 @@ def cmd_tiers(args) -> int:
     from .device import resolve_serial
 
     serial = resolve_serial(args.serial)
-    data = list_tiers(serial=serial, do_scroll=args.scroll_top)
+    # ★ 标定必须用**顶部基准** —— 实点时脚本会先 swipe 回顶部，
+    #   两边基准不一致的话坐标全偏（2026-12-07 22:45 实测踩过：
+    #   标定时在顶部、开抢时页面已滚到别处 -> 点在空白区 -> 底部 ¥0）。
+    #   所以**默认就滚到顶部**（--no-scroll-top 才不滚）。
+    do_scroll = not getattr(args, "no_scroll_top", False)
+    data = list_tiers(serial=serial, do_scroll=do_scroll)
     data["serial"] = serial
 
     if getattr(args, "learn", False):
@@ -696,7 +701,8 @@ def cmd_tiers(args) -> int:
             print(f"⚠ 读价格失败（不影响坐标）：{exc}")
 
     print(f"设备: {device_label(serial)}")
-    print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}")
+    print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}"
+          + (f"   基准(票档标题y): {data.get('price_title_y')}" if data.get("price_title_y") else ""))
     for t in data["tiers"]:
         price = t.get("price")
         mark = {True: "可售", False: (t.get("tag") or "不可售"),
@@ -714,6 +720,9 @@ def cmd_tiers(args) -> int:
         print("  提示：部分档位没读出价格 —— 两个办法：")
         print("   1) 直接填：python -m gpiao tiers --prices 330,380,580,680,780,880,880")
         print("   2) 教机器认：python -m gpiao tiers --learn（交互标定一次）")
+    if not do_scroll:
+        print()
+        print("  ⚠ 没滚到顶部（--no-scroll-top）—— 坐标基准与实点时不一致，慎用")
     if args.out:
         _io.open(args.out, "w", encoding="utf-8", newline="\n").write(
             _json.dumps(data, ensure_ascii=False, indent=2))
@@ -1152,7 +1161,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--serial", default="",
                     help="设备序列号（默认自动选：只有一台就用它，多台用上次那台）")
     sp.add_argument("--out", default="", help="顺便存成 json")
-    sp.add_argument("--scroll-top", action="store_true", help="先滚到顶部再读（会改变坐标基准）")
+    sp.add_argument("--scroll-top", action="store_true",
+                    help="（已默认开启）先滚到顶部再读")
+    sp.add_argument("--no-scroll-top", action="store_true",
+                    help="**不**滚到顶部，按当前滚动位置读（与实点基准不一致，慎用）")
     sp.add_argument("--learn", action="store_true",
                     help="交互标定数字模板（输入各档价格，之后能自动读出价格）")
     sp.add_argument("--prices", default="",

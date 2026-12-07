@@ -136,6 +136,13 @@ def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
     所以标定和实点都必须在「刚进页面」这一刻做，**不要滚动**。
     实测同一场演出：滚到顶后坐标 y 差 372px。
 
+    ★ 2026-12-07 22:45 实测踩过更狠的坑：标定时页面在顶部，
+      **开抢时页面已经滚到别处**（大麦开售后刷新 + 脚本自己的下拉刷新
+      都会改变滚动位置）-> 坐标全偏 -> 点在空白区 -> 底部 ¥0、
+      「确定」是灰的 -> 点了 20 轮都进不了单。
+      所以现在**实点时脚本会先 swipe 回顶部**，标定也统一用顶部基准。
+      => 标定请加 `--scroll-top`（否则两边基准不一致）。
+
     ★ 2026-12-07：识别到 0 档时**不再装作没事**，而是回传原因
       （dump 失败 / 不在票价页 / 真没票档），由 cmd_tiers 打印出来。
     """
@@ -180,8 +187,13 @@ def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
 
     for i, t in enumerate(tiers):
         t["index"] = i
+        # 相对「票档」标题的偏移 —— 滚动位置变了也能重新定位
+        if price_top:
+            t["dy"] = t["y"] - price_top
 
-    out: dict = {"tiers": tiers, "scroll": "top" if do_scroll else "current"}
+    out: dict = {"tiers": tiers, "scroll": "top" if do_scroll else "current",
+                 # 滚动基准：「票档」标题的 y（换机型/换滚动位置时的对照物）
+                 "price_title_y": price_top}
     if not tiers:
         out["error"] = _why_no_tiers(serial, ns)
     return out

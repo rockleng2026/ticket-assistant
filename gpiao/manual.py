@@ -601,6 +601,7 @@ def build_device_script(
             f'echo "$(date +%s%3N) step-buy" >> {log_path}',
             f"input tap {bx} {by}",
             "ORDERED=0",
+            "SCROLLED=0",
             "for TP in " + tier_list + "; do",
             "  [ $ORDERED -eq 1 ] && break",
             "  TX=${TP%%:*}",
@@ -639,6 +640,23 @@ def build_device_script(
                 "        esac",
             ]
         body += [
+            # ★★ 滚回顶部（第一次进票价页时做一次）★★
+            #   2026-12-07 22:45 实测踩过：标定时页面在顶部，实点时页面
+            #   已经滚到别处（开售后大麦刷新 + 脚本自己的下拉刷新都会改变
+            #   滚动位置）-> 坐标全偏 -> 点在空白区 -> 底部显示 ¥0、
+            #   「确定」是灰的 -> 点了 20 轮都进不了单。
+            #   解决办法：**标定和实点用同一个滚动基准（页面顶部）**。
+            #   实点时进票价页先 swipe 回顶部，再按顶部坐标点。
+            "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
+            "        if [ $R -eq 1 ] && [ $SCROLLED -eq 0 ]; then",
+            "          SCROLLED=1",
+            f'          echo "$(date +%s%3N) scroll-top" >> {log_path}',
+            # 从下往上拉 = 内容下移 = 回到顶部。
+            # ★ 只拉 1 次（实测 1 次就能从「滚到预约档位」回到顶部）；
+            #   2 次要多花 400ms，进单就慢到 1.4s 了。
+            f"          input swipe {int(bx)} {int(by * 0.80)} {int(bx)} {int(by * 0.25)} 200",
+            "          sleep 0.40",
+            "        fi",
             f'        echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
             f"        input tap $TX $TY",
             "        sleep 0.24",

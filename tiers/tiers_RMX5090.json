@@ -2,64 +2,104 @@
   "tiers": [
     {
       "x": 94,
-      "y": 1293,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 0
+      "y": 858,
+      "x1": 74,
+      "y1": 774,
+      "x2": 596,
+      "y2": 942,
+      "tag": "缺货登记",
+      "tag_y": 829,
+      "sellable": false,
+      "price": null,
+      "index": 0,
+      "dy": 178
+    },
+    {
+      "x": 648,
+      "y": 858,
+      "x1": 628,
+      "y1": 774,
+      "x2": 1152,
+      "y2": 942,
+      "tag": "缺货登记",
+      "tag_y": 829,
+      "sellable": false,
+      "price": null,
+      "index": 1,
+      "dy": 178
     },
     {
       "x": 94,
-      "y": 1493,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 1
-    },
-    {
-      "x": 94,
-      "y": 1693,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 2
-    },
-    {
-      "x": 94,
-      "y": 1893,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 3
-    },
-    {
-      "x": 94,
-      "y": 2093,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 4
-    },
-    {
-      "x": 94,
-      "y": 2293,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 5
-    },
-    {
-      "x": 94,
-      "y": 2526,
-      "tag": "可预约",
-      "sellable": true,
-      "index": 6
-    },
-    {
-      "x": 94,
-      "y": 2699,
+      "y": 1058,
+      "x1": 74,
+      "y1": 974,
+      "x2": 424,
+      "y2": 1142,
       "tag": null,
+      "tag_y": null,
       "sellable": true,
-      "index": 7
+      "price": null,
+      "index": 2,
+      "dy": 378
+    },
+    {
+      "x": 476,
+      "y": 1058,
+      "x1": 456,
+      "y1": 974,
+      "x2": 885,
+      "y2": 1142,
+      "tag": null,
+      "tag_y": null,
+      "sellable": true,
+      "price": null,
+      "index": 3,
+      "dy": 378
+    },
+    {
+      "x": 94,
+      "y": 1258,
+      "x1": 74,
+      "y1": 1174,
+      "x2": 485,
+      "y2": 1342,
+      "tag": null,
+      "tag_y": null,
+      "sellable": true,
+      "price": null,
+      "index": 4,
+      "dy": 578
+    },
+    {
+      "x": 537,
+      "y": 1258,
+      "x1": 517,
+      "y1": 1174,
+      "x2": 947,
+      "y2": 1342,
+      "tag": null,
+      "tag_y": null,
+      "sellable": true,
+      "price": null,
+      "index": 5,
+      "dy": 578
+    },
+    {
+      "x": 94,
+      "y": 1458,
+      "x1": 74,
+      "y1": 1374,
+      "x2": 486,
+      "y2": 1542,
+      "tag": null,
+      "tag_y": null,
+      "sellable": true,
+      "price": null,
+      "index": 6,
+      "dy": 778
     }
   ],
-  "button": [
-    798,
-    2613
-  ],
+  "scroll": "top",
+  "price_title_y": 680,
   "serial": "b4ebadca"
 }
