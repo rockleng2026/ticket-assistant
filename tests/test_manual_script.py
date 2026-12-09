@@ -41,7 +41,6 @@ def _gen(tiers=None, **kw):
     params.update(kw)
     return "\n".join(manual.build_device_script(**params))
 
-
 def test_heartbeat_written_before_waiting():
     """脚本一启动就要写心跳 —— 用来区分「没起来」和「起来了但没触发」。"""
     s = _gen(TIERS)
@@ -203,3 +202,50 @@ def test_pure_rapid_mode_uses_act_with_timeout():
     s = _gen(None)
     assert "F=$(act)" in s
     assert "F=$(dumpsys window" not in s, "裸 dumpsys 会卡死（2026-12-06 实测）"
+
+
+def test_probe_gets_everything_in_one_dump():
+    """★ 一次 dump 要同时拿到：档位坐标 / 按钮坐标 / 当前选中价。
+
+    2026-12-09 14:00 欧阳娜娜场实测：预约页 1 列 6 档，购买页变 3 列；
+    同一个 btn_buy_view，预约页中心 (737,2619)、购买页中心 (985,2619)
+    —— **x 差 248px**，用标定坐标点「确定」就是点空，盲点 20 轮都进不了单。
+    所以两者都必须**实时取**，且**一次 dump 取完**（dump 要 1~2 秒，
+    分开跑三次就是 3~6 秒，进单直接超时）。
+    """
+    s = _gen(TIERS)
+    assert "uiautomator dump" in s
+    assert "tv_price" in s, "要读底部价格来判断有没有选中"
+    assert "btn_buy_view" in s, "要实时取主按钮坐标"
+    # 一次 probe 输出 5 个值
+    assert 'echo "$LX $LY $RBX $RBY $CURP"' in s
+
+
+def test_selected_check_requires_target_price():
+    """★ 只有**知道目标价**时才允许「跳过点档位」。
+
+    档位表里没填价格时（TGTP 为空），大麦默认勾的是**别的档**，
+    不能当成「已经选对了」-> 否则会点错档。
+    """
+    s = _gen(TIERS, target_price="480")
+    assert 'TGTP="480"' in s
+    assert '[ "$CURP" = "$TGTP" ]' in s
+    assert '[ -n "$TGTP" ]' in s, "TGTP 为空时必须禁止跳过点档位"
+
+    s2 = _gen(TIERS)          # 没传 target_price
+    assert 'TGTP=""' in s2
+
+
+def test_already_selected_skips_tier_tap():
+    """已选中目标档 -> 只点「确定」，不再点档位（更快、且不改预约）。"""
+    s = _gen(TIERS, target_price="480")
+    assert "SEL_OK" in s
+    assert "if [ $SEL_OK -eq 0 ]; then" in s
+    assert "already-selected" in s
+
+
+def test_button_coord_is_live():
+    """主按钮坐标必须实时取（不同页面状态 bounds 不同）。"""
+    s = _gen(TIERS)
+    assert "RBX" in s and "RBY" in s
+    assert "if [ -n \"$RBX\" ] && [ -n \"$RBY\" ]; then BX=$RBX; BY=$RBY; fi" in s

@@ -341,6 +341,7 @@ def run_manual_grab(
         log_path=log_path, taps=taps, tap_interval=tap_interval,
         sku_settle=sku_settle, ladder_gap=ladder_gap, submit=submit,
         refresh_before_confirm=refresh_before_confirm,
+        target_price=_target_price_of(tiers),
     )
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
@@ -621,6 +622,85 @@ def _device_tier_coord_cmd_dyn(axis: str = "x") -> str:
     return dump + extract + "; " + cut + "; " + calc
 
 
+def _device_button_coord_cmd(axis: str = "x") -> str:
+    """设备端实时取**主按钮**（btn_buy_view）的中心坐标。
+
+    ★ 为什么必须实时取（2026-12-09 14:00 欧阳娜娜场实测）：
+        「详情页/票价页/下单页共用右下角」这个说法**只在同一页面状态下成立**。
+        实测同一个 resource-id=btn_buy_view：
+            预约页（13:50 标定）:  中心 (737, 2619)
+            正式票价页（14:00 开抢）: bounds (780,2542)-(1190,2696) -> 中心 (985, 2619)
+        **x 差 248px** —— 用标定的坐标点「确定」= 点空 -> 永远进不了单。
+        所以按钮坐标也必须**现场 dump 一次**再点。
+    """
+    dump = "uiautomator dump /data/local/tmp/gpiao-btn.xml >/dev/null 2>&1; "
+    extract = (
+        "BB=$(grep -o 'resource-id=\"cn.damai:id/btn_buy_view\"[^>]*bounds=\"[^\"]*\"' "
+        "/data/local/tmp/gpiao-btn.xml | head -1)"
+    )
+    cut = (
+        "BX1=$(echo \"$BB\" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9'); "
+        "BY1=$(echo \"$BB\" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9'); "
+        "BX2=$(echo \"$BB\" | cut -d'[' -f3 | cut -d',' -f1 | tr -dc '0-9'); "
+        "BY2=$(echo \"$BB\" | cut -d'[' -f3 | cut -d',' -f2 | tr -dc '0-9')"
+    )
+    if axis == "y":
+        calc = "BCY=$((BY1+BY2)); echo $((BCY/2))"
+    else:
+        calc = "BCX=$((BX1+BX2)); echo $((BCX/2))"
+    return dump + extract + "; " + cut + "; " + calc
+
+
+def _device_probe_cmd(target_price: str = "") -> str:
+    """设备端**一次 dump** 拿全部信息，输出 `LX LY RBX RBY CURP`。
+
+    输出的含义：
+      LX LY  : 目标票档的实时坐标（票档区第 $TI 档）
+      RBX RBY: 主按钮（确定 / 立即提交）的实时中心坐标
+      CURP   : 底部当前价格文本（**空 = 没选中任何档**）
+
+    ★ 为什么要「当前价格」：
+        2026-12-09 14:00 欧阳娜娜场实测，脚本盲点「档位 + 确定」，
+        结果点空了 20 轮都进不了单。
+        底部 `tv_price` 有值 = **确实有档被选中**，
+        而且值就是价格 -> 能直接判断「选中的是不是我要的那档」。
+        这样就能：
+          * 大麦已经自动勾选对了 -> 不用点档位，直接点确定（更快、无副作用）
+          * 没选中 / 选错了 -> 先点档位，再点确定
+    """
+    f = "/data/local/tmp/gpiao-p.xml"
+    return f"""uiautomator dump {f} >/dev/null 2>&1
+N=$((TI+2))
+B=$(sed -n '/tv_price_name/,$p' {f} | grep -o 'll_perform_item[^>]*bounds="[^"]*"' | sed -n "${{N}}p")
+X1=$(echo "$B" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9')
+Y1=$(echo "$B" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9')
+X2=$(echo "$B" | cut -d'[' -f3 | cut -d',' -f1 | tr -dc '0-9')
+Y2=$(echo "$B" | cut -d'[' -f3 | cut -d',' -f2 | tr -dc '0-9')
+LX=$((X1+20))
+SY=$((Y1+Y2)); LY=$((SY/2))
+BB=$(grep -o 'resource-id="cn.damai:id/btn_buy_view"[^>]*bounds="[^"]*"' {f} | head -1)
+UX1=$(echo "$BB" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9')
+UY1=$(echo "$BB" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9')
+UX2=$(echo "$BB" | cut -d'[' -f3 | cut -d',' -f1 | tr -dc '0-9')
+UY2=$(echo "$BB" | cut -d'[' -f3 | cut -d',' -f2 | tr -dc '0-9')
+SX=$((UX1+UX2)); RBX=$((SX/2))
+SY2=$((UY1+UY2)); RBY=$((SY2/2))
+CURP=$(grep -o 'text="[^"]*"[^>]*resource-id="cn.damai:id/tv_price"' {f} | grep -v 'text=""' | head -1 | cut -d'"' -f2)
+echo "$LX $LY $RBX $RBY $CURP\""""
+
+
+def _target_price_of(tiers: Optional[List[Dict[str, Any]]]) -> str:
+    """取目标档的价格（字符串），取不到返回空串。
+
+    用途：设备端靠它判断「底部当前显示的价格 == 我要的那档吗」——
+    相等说明大麦已经自动勾选对了，不用再点档位（更快、且不改预约）。
+    """
+    if not tiers:
+        return ""
+    p = tiers[0].get("price")
+    return str(p) if p else ""
+
+
 def build_device_script(
     tiers: Optional[List[Dict[str, Any]]],
     bx: int,
@@ -633,10 +713,15 @@ def build_device_script(
     ladder_gap: float = 0.16,
     submit: bool = False,
     refresh_before_confirm: bool = True,
+    target_price: str = "",
 ) -> List[str]:
     """生成设备端脚本的行。
 
     抽出来是为了**能单测**（2026-12-07 王赫野场失败后加的）。
+
+    :param target_price: 目标档的价格（如 "480"）。用于在设备端判断
+        「当前底部显示的价格是不是就是我要的那档」——
+        已知且相等 -> 说明大麦已经自动勾选对了 -> 不用点档位，直接点确定。
     """
     body = [
         "#!/system/bin/sh",
@@ -728,6 +813,8 @@ def build_device_script(
             f"input tap {bx} {by}",
             "ORDERED=0",
             "SCROLLED=0",
+            "SEL_OK=0",
+            f'TGTP="{target_price}"',
             "for TP in " + tier_list + "; do",
             "  [ $ORDERED -eq 1 ] && break",
             "  TI=${TP%%:*}",
@@ -771,8 +858,6 @@ def build_device_script(
             #   2026-12-07 23:21 实测踩过：标定是**开抢前**做的，
             #   开抢后大麦会重排票价页 -> 标定的坐标全偏 ->
             #   点在空白区 -> 底部 ¥0、「确定」是灰的 -> 点了 7 轮都没进单。
-            #   修法：**设备端现场 dump 一次**，取当前页面第 N 档的真实坐标。
-            #   （设备端 uiautomator dump 要 1~2 秒，所以只做一次）
             "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
             "        if [ $SCROLLED -eq 0 ]; then",
             "          SCROLLED=1",
@@ -782,19 +867,35 @@ def build_device_script(
             #   2 次要多花 400ms，进单就慢到 1.4s 了。
             f"          input swipe {int(bx)} {int(by * 0.80)} {int(bx)} {int(by * 0.25)} 200",
             "          sleep 0.40",
-            # ★★ 实时取坐标（最稳）：uiautomator dump 一次，
-            #   取**当前**页面票档区第 TI 档的真实位置。
-            "          LX=$(" + _device_tier_coord_cmd_dyn() + ")",
-            "          LY=$(" + _device_tier_coord_cmd_dyn("y") + ")",
-            f'          echo "$(date +%s%3N) live-coord $LX,$LY" >> {log_path}',
-            # 取到了就用实时的，没取到就用标定的
+            # ★★ **一次 probe 拿全部**（档位坐标 / 按钮坐标 / 当前选中价）
+            "          P=$(" + _device_probe_cmd() + ")",
+            "          LX=$(echo $P | cut -d' ' -f1)",
+            "          LY=$(echo $P | cut -d' ' -f2)",
+            "          RBX=$(echo $P | cut -d' ' -f3)",
+            "          RBY=$(echo $P | cut -d' ' -f4)",
+            "          CURP=$(echo $P | cut -d' ' -f5)",
+            f'          echo "$(date +%s%3N) probe $LX,$LY btn=$RBX,$RBY cur=$CURP" >> {log_path}',
+            # 实时坐标优先（开抢后大麦会重排页面）
             '          if [ -n "$LX" ] && [ -n "$LY" ]; then TX=$LX; TY=$LY; fi',
+            '          if [ -n "$RBX" ] && [ -n "$RBY" ]; then BX=$RBX; BY=$RBY; fi',
+            # ★★ 判断「有没有选中」：
+            #    CURP 非空 = 有档被选中（底部显示了价格）
+            #    ★ TGTP 必须非空才允许「跳过点档位」——
+            #      否则大麦默认勾的是**别的档**也会被当成选对了 -> 用错档。
+            #      档位表里没有价格时，就老老实实每次都点目标档位。
+            '          if [ -n "$TGTP" ] && [ -n "$CURP" ] && [ "$CURP" = "$TGTP" ]; then',
+            "            SEL_OK=1",
+            '            echo "$(date +%s%3N) already-selected $CURP" >> {log_path}',
+            "          fi",
             "        fi",
-            f'        echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
-            f"        input tap $TX $TY",
-            "        sleep 0.24",
+            # ★ 决策：已经选中了目标档 -> 只点「确定」；否则先点档位再点确定
+            '        if [ $SEL_OK -eq 0 ]; then',
+            f'          echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
+            f"          input tap $TX $TY",
+            "          sleep 0.24",
+            "        fi",
             f'        echo "$(date +%s%3N) confirm r$R" >> {log_path}',
-            f"        input tap {bx} {by}",
+            f"        input tap $BX $BY",
             "        ;;",
             # 详情页/其它/**F 为空（dumpsys 没返回）**：
             #   点「立即购票」（被弹回详情页时重新排队）。
