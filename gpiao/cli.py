@@ -663,8 +663,25 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_setup(args) -> int:
+    """新设备接入向导。"""
+    from .setup import run_setup
+
+    return run_setup(calibrate=bool(getattr(args, "calibrate", False)),
+                     serial=getattr(args, "serial", "") or "")
+
+
 def cmd_tiers(args) -> int:
-    """列出票价页每一档：序号、坐标、价格、是否可售。"""
+    """标定票价页的票档位置（给「指定档位」抢票用）。
+
+    用法（最常用）：
+        python -m gpiao tiers --out tiers.json --shot
+        -> 打印每档坐标，并生成一张**画了序号的截图**，
+           看图就知道 #2 是 ¥999 那一档（票档名是 canvas 画的，程序读不到）
+
+    只给这台设备标定并存成「按机型」的文件（推荐，新手机接入用）：
+        python -m gpiao tiers --device
+    """
     import io as _io
     import json as _json
 
@@ -675,7 +692,6 @@ def cmd_tiers(args) -> int:
     # ★ 标定必须用**顶部基准** —— 实点时脚本会先 swipe 回顶部，
     #   两边基准不一致的话坐标全偏（2026-12-07 22:45 实测踩过：
     #   标定时在顶部、开抢时页面已滚到别处 -> 点在空白区 -> 底部 ¥0）。
-    #   所以**默认就滚到顶部**（--no-scroll-top 才不滚）。
     do_scroll = not getattr(args, "no_scroll_top", False)
     data = list_tiers(serial=serial, do_scroll=do_scroll)
     data["serial"] = serial
@@ -683,7 +699,7 @@ def cmd_tiers(args) -> int:
     if getattr(args, "learn", False):
         return _learn_digit_templates(serial, data)
 
-    # 用户直接给价格（最省事、100% 准）：--prices 330,380,580,680,780,880,880
+    # 用户直接给价格（可选，不是必须的）：--prices 330,380,580
     prices = _parse_price_list(getattr(args, "prices", ""))
     if prices:
         if len(prices) != len(data["tiers"]):
@@ -694,48 +710,71 @@ def cmd_tiers(args) -> int:
             t["price"] = p
         print(f"已按 --prices 填入价格: {prices}")
     else:
-        # 票档名是 canvas 画的，XML 读不到 -> 从截图里认价格
+        # 票档名是 canvas 画的，XML 读不到 -> 尝试从截图认（认不出不影响坐标）
         try:
             attach_prices(serial, data["tiers"])
-        except Exception as exc:  # noqa: BLE001
-            print(f"⚠ 读价格失败（不影响坐标）：{exc}")
+        except Exception:  # noqa: BLE001
+            pass
 
-    print(f"设备: {device_label(serial)}")
-    print(f"滚动位置: {data['scroll']}   档位数: {len(data['tiers'])}"
-          + (f"   基准(票档标题y): {data.get('price_title_y')}" if data.get("price_title_y") else ""))
+    from .device import _model_of
+    model = _model_of(serial)
+    data["model"] = model
+
+    print(f"设备: {device_label(serial)}   机型: {model}")
+    print(f"档位数: {len(data['tiers'])}")
     for t in data["tiers"]:
         price = t.get("price")
         mark = {True: "可售", False: (t.get("tag") or "不可售"),
                 None: (t.get("tag") or "待开售")}[t["sellable"]]
-        pstr = f"¥{price}" if price else "价格未知"
-        print(f"  #{t['index']}  点({t['x']},{t['y']})   {pstr:>8s}   {mark}")
+        pstr = f"¥{price}" if price else "  (价格看截图)"
+        print(f"  #{t['index']}  点({t['x']},{t['y']})   {pstr:>12s}   {mark}")
+
     if not data["tiers"]:
         print()
         print(f"✗ 没有识别出票档：{data.get('error', '未知原因')}")
-        print("  · 标定必须在**票价页**（详情页点「立即购票」之后）做")
+        print("  · 必须在**票价页**做（详情页点「立即购票」之后）")
         print("  · 大麦改版会改 resource-id，届时用 `gpiao inspect` 重新定位")
         return 2
-    if any(not t.get("price") for t in data["tiers"]):
-        print()
-        print("  提示：部分档位没读出价格 —— 两个办法：")
-        print("   1) 直接填：python -m gpiao tiers --prices 330,380,580,680,780,880,880")
-        print("   2) 教机器认：python -m gpiao tiers --learn（交互标定一次）")
+
+    # ---------- 标注截图（关键：让用户看图对上号）----------
+    shot_path = ""
+    try:
+        from .tiertext import screenshot
+        from .tiershot import annotate
+        img = screenshot(serial)
+        if img is not None:
+            shot_path = f"tiers_{model}.png" if model else "tiers.png"
+            got = annotate(img, data["tiers"], shot_path)
+            if got:
+                print()
+                print(f"标注截图 -> {got}")
+                print("  ★ 看图确认「#N」对应哪个价格：抢票时 --tier-index N 就选它")
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠ 生成标注截图失败（不影响坐标）：{exc}")
+
     if not do_scroll:
         print()
         print("  ⚠ 没滚到顶部（--no-scroll-top）—— 坐标基准与实点时不一致，慎用")
-    if args.out:
-        _io.open(args.out, "w", encoding="utf-8", newline="\n").write(
+
+    # ---------- 存盘 ----------
+    out = getattr(args, "out", "") or ""
+    if getattr(args, "device", False) or not out:
+        out = f"tiers/tiers_{model}.json" if model else "tiers/tiers.json"
+        print(f"（按机型保存）")
+    if out:
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        _io.open(out, "w", encoding="utf-8", newline="\n").write(
             _json.dumps(data, ensure_ascii=False, indent=2))
-        print(f"已保存 -> {args.out}")
-        # 按机型另存一份：换设备时不会互相覆盖
+        print(f"已保存 -> {out}")
+        # 另存一份到默认位置，抢票时按机型自动找
         try:
             from .tiertext import _model_of
-            model = _model_of(serial)
             per = Path("tiers") / f"tiers_{model}.json"
-            per.parent.mkdir(parents=True, exist_ok=True)
-            _io.open(per, "w", encoding="utf-8", newline="\n").write(
-                _json.dumps(data, ensure_ascii=False, indent=2))
-            print(f"已保存 -> {per}（按机型）")
+            if str(Path(out)) != str(per):
+                per.parent.mkdir(parents=True, exist_ok=True)
+                _io.open(per, "w", encoding="utf-8", newline="\n").write(
+                    _json.dumps(data, ensure_ascii=False, indent=2))
+                print(f"已保存 -> {per}（按机型，抢票时自动匹配）")
         except Exception:  # noqa: BLE001
             pass
     return 0
@@ -861,22 +900,28 @@ def cmd_grab2(args) -> int:
     if getattr(args, "tier_priority", ""):
         prio = [p.strip() for p in args.tier_priority.replace("，", ",").split(",") if p.strip()]
 
-    # ★ 设备选择：给了 --tiers 就用档位表里的 serial（多设备并行时各打各的）
-    serial = args.serial
-    tiers_file = getattr(args, "tiers", "") or ""
-    if not serial and tiers_file:
-        from .tiersfile import serial_of_tiers_file
-        hinted = serial_of_tiers_file(tiers_file)
-        if hinted:
-            print(f"按档位表推断设备: {hinted}")
-            serial = hinted
+    # ★ 设备 + 档位表：校验是不是**当前这台设备**标定的（防止用错表点错档）
+    serial = resolve_serial(args.serial)
+    from .device import _model_of
+    model = _model_of(serial)
+    tiers_file, problem = _resolve_tiers_for(serial, model,
+                                             getattr(args, "tiers", "") or "",
+                                             bool(getattr(args, "force", False)))
+    if problem and not tiers_file:
+        print(f"✗ {problem}")
+        return 2
+    if problem:
+        print(f"⚠ {problem}")
+    if not tiers_file:
+        print("  · grab2 需要档位表才能选档；"
+              "如果只想用官方预填写，请用 `gpiao manual`（不带 --tiers）")
 
     return run_grab2(
         at=args.at,
-        serial=resolve_serial(serial),
+        serial=serial,
         show=args.show or "",
         submit=bool(args.submit),
-        tiers_file=getattr(args, "tiers", "") or "",
+        tiers_file=tiers_file,
         tier_priority=prio,
         tier_index=int(getattr(args, "tier_index", -1)),
         auto_sellable=bool(getattr(args, "auto_sellable", False)),
@@ -890,6 +935,16 @@ def cmd_grab2(args) -> int:
         tap_interval=float(getattr(args, "tap_interval", 0.05)),
         dry_run=bool(getattr(args, "dry_run", False)),
     )
+
+
+def _resolve_tiers_for(serial: str, model: str, explicit: str,
+                       force: bool = False):
+    """决定用哪份档位表，并校验是否和当前设备匹配。
+
+    返回 (路径 or "", 警告/错误信息)。
+    """
+    from .tiersfile import resolve_tiers_file
+    return resolve_tiers_file(explicit, serial, model, force)
 
 
 def cmd_manual(args) -> int:
@@ -916,22 +971,33 @@ def cmd_manual(args) -> int:
     if getattr(args, "button", None):
         button = _parse_button(args.button)
 
-    # ★ 设备选择：**档位表里记着是哪台设备标定的**，
-    #   所以给了 --tiers 就用它 —— 多设备并行时两条命令各打各的，
-    #   不会都落到「上次那台」上（2026-12-07 实测踩过：
-    #   两条命令都连到 Mate30，第二条把第一条的脚本覆盖了）。
-    serial = args.serial
-    tiers_file = getattr(args, "tiers", "") or ""
-    if not serial and tiers_file:
-        from .tiersfile import serial_of_tiers_file
-        hinted = serial_of_tiers_file(tiers_file)
-        if hinted:
-            print(f"按档位表推断设备: {hinted}")
-            serial = hinted
+    # ★ 档位表：校验是不是**当前这台设备**标定的（防止用错表点错档）
+    serial = resolve_serial(args.serial)
+    from .device import _model_of
+    model = _model_of(serial)
+    explicit = getattr(args, "tiers", "") or ""
+    tier_index = int(getattr(args, "tier_index", -1))
+
+    if not explicit and tier_index < 0:
+        # ---- 模式B：官方预填写，不碰档位 ----
+        print("模式：官方预填写")
+        print("  · 你在 App 里「去设置」配好场次/票档/张数/观演人，")
+        print("    开售瞬间大麦会自动勾选 —— 脚本只负责点右下角「立即购票」")
+        print("  · 不需要标定档位，也不会有任何副作用")
+    else:
+        tiers_file, problem = _resolve_tiers_for(serial, model, explicit,
+                                                 bool(getattr(args, "force", False)))
+        if problem and not tiers_file:
+            print(f"✗ {problem}")
+            return 2
+        if problem:
+            print(f"⚠ {problem}")
+        print(f"模式：指定档位  (#{tier_index})" if tier_index >= 0
+              else "模式：阶梯式换档（逐档尝试）")
 
     return run_manual_grab(
         at=at,
-        serial=resolve_serial(serial),
+        serial=serial,
         show=args.show or "",
         submit=bool(args.submit),
         button=button,
@@ -941,8 +1007,8 @@ def cmd_manual(args) -> int:
         dry_run=bool(getattr(args, "dry_run", False)),
         taps=int(getattr(args, "taps", 20)),
         tap_interval=float(getattr(args, "tap_interval", 0.05)),
-        args_tiers_file=getattr(args, "tiers", "") or "",
-        tier_index=int(getattr(args, "tier_index", -1)),
+        args_tiers_file=(explicit or ""),
+        tier_index=tier_index,
         no_wait=bool(getattr(args, "no_wait", False)),
         lead=float(getattr(args, "lead", 0.05)),
         refresh_before_confirm=not bool(getattr(args, "no_refresh", False)),
@@ -1157,10 +1223,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_run)
 
 
-    sp = sub.add_parser("tiers", help="列出票价页每一档的坐标/可售状态（不滚动，保持刚进页面的状态）")
+    sp = sub.add_parser("setup", help="新设备接入向导（自检 + 标定 + 检查）")
+    sp.add_argument("--serial", default="", help="设备（默认自动选）")
+    sp.add_argument("--calibrate", action="store_true",
+                    help="顺便标定档位（要求当前在票价页）")
+    sp.set_defaults(func=cmd_setup)
+
+    sp = sub.add_parser("tiers", help="标定票价页的票档位置（给「指定档位」抢票用）")
     sp.add_argument("--serial", default="",
                     help="设备序列号（默认自动选：只有一台就用它，多台用上次那台）")
     sp.add_argument("--out", default="", help="顺便存成 json")
+    sp.add_argument("--device", action="store_true",
+                    help="只为**当前这台设备**标定，存成 tiers/tiers_<机型>.json")
+    sp.add_argument("--shot", action="store_true",
+                    help="生成画了序号的标注截图（看图确认 #N 是哪一档）")
     sp.add_argument("--scroll-top", action="store_true",
                     help="（已默认开启）先滚到顶部再读")
     sp.add_argument("--no-scroll-top", action="store_true",
@@ -1192,7 +1268,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--serial", default="", help="设备序列号（默认自动选）")
     sp.add_argument("--show", default="", help="演出名关键词，确认页面没走错")
     sp.add_argument("--submit", action="store_true", help="最后一步点「立即提交」（会真下单）")
-    sp.add_argument("--tiers", default="", help="档位表 json（gpiao tiers / calibrate 产出）")
+    sp.add_argument("--tiers", default="",
+                    help="档位表 json（gpiao tiers 产出）。"
+                         "不给就自动用当前机型的 tiers/tiers_<机型>.json")
+    sp.add_argument("--force", action="store_true",
+                    help="档位表和当前设备对不上时也强行继续（危险）")
     sp.add_argument("--button", default="",
                     help="右下角主按钮坐标 x,y（默认 798,2613；Mate 30 用 682,2205）")
     sp.add_argument("--tier-index", type=int, default=-1,
@@ -1238,7 +1318,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="触发后多久内做限流重试（秒，默认 20）")
     sp.add_argument("--no-retry", action="store_true",
                     help="不做限流重试（被限流弹回详情页就收手）")
-    sp.add_argument("--tiers", help="档位表 json（gpiao tiers / calibrate 生成）—— 启用阶梯式换档")
+    sp.add_argument("--tiers", help="档位表 json（gpiao tiers 生成）—— 指定要抢哪一档")
+    sp.add_argument("--force", action="store_true",
+                    help="档位表和当前设备对不上时也强行继续（危险）")
     sp.add_argument("--tier-index", type=int, default=-1,
                     help="只抢第几个档位（0 起）；不给就是阶梯式逐档尝试")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
