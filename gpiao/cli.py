@@ -720,6 +720,19 @@ def cmd_tiers(args) -> int:
     model = _model_of(serial)
     data["model"] = model
 
+    # ★ 自动读价格：逐档点一下，读底部 tv_price（最后点回原档恢复预约）
+    if getattr(args, "auto_price", False) and data["tiers"]:
+        from .tierprice import auto_read_prices
+        print("自动读价格中（会临时改动「去设置」的预约，读完自动恢复）...")
+        try:
+            prices, restored = auto_read_prices(serial, data["tiers"],
+                                                verbose=True)
+            for t, p in zip(data["tiers"], prices):
+                t["price"] = p
+            print(f"  {restored}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ⚠ 自动读价格失败：{exc}")
+
     print(f"设备: {device_label(serial)}   机型: {model}")
     print(f"档位数: {len(data['tiers'])}")
     for t in data["tiers"]:
@@ -950,6 +963,8 @@ def _resolve_tiers_for(serial: str, model: str, explicit: str,
 def cmd_manual(args) -> int:
     """人工就位 + 到点抢票（只做固定坐标点击，不做导航）。"""
     import datetime as _dt
+    import io
+    import json
 
     from .manual import DEFAULT_BUTTON, run_manual_grab
 
@@ -977,13 +992,14 @@ def cmd_manual(args) -> int:
     model = _model_of(serial)
     explicit = getattr(args, "tiers", "") or ""
     tier_index = int(getattr(args, "tier_index", -1))
+    tier_price = str(getattr(args, "tier_price", "") or "").replace("¥", "").replace("元", "")
 
-    if not explicit and tier_index < 0:
+    if not explicit and tier_index < 0 and not tier_price:
         # ---- 模式B：官方预填写，不碰档位 ----
         print("模式：官方预填写")
         print("  · 你在 App 里「去设置」配好场次/票档/张数/观演人，")
         print("    开售瞬间大麦会自动勾选 —— 脚本只负责点右下角「立即购票」")
-        print("  · 不需要标定档位，也不会有任何副作用")
+        print("  · 不需要标定，也不会有任何副作用")
     else:
         tiers_file, problem = _resolve_tiers_for(serial, model, explicit,
                                                  bool(getattr(args, "force", False)))
@@ -992,8 +1008,29 @@ def cmd_manual(args) -> int:
             return 2
         if problem:
             print(f"⚠ {problem}")
-        print(f"模式：指定档位  (#{tier_index})" if tier_index >= 0
-              else "模式：阶梯式换档（逐档尝试）")
+        if tier_price:
+            # 按**价格**选档 —— 不受序号/排布变化影响（最稳）
+            try:
+                data = json.loads(io.open(tiers_file, encoding="utf-8").read())
+                hit = [t for t in (data.get("tiers") or [])
+                       if str(t.get("price") or "") == tier_price]
+            except Exception as exc:  # noqa: BLE001
+                print(f"✗ 档位表读取失败: {exc}")
+                return 2
+            if not hit:
+                have = [t.get("price") for t in (data.get("tiers") or [])]
+                print(f"✗ 档位表里没有 ¥{tier_price} 这一档")
+                print(f"   表里的价格: {[h for h in have if h]}")
+                return 2
+            if len(hit) > 1:
+                print(f"⚠ ¥{tier_price} 有 {len(hit)} 档（{[(t.get('index'), t.get('x'), t.get('y')) for t in hit]}）"
+                      f" —— 取第一个")
+            tier_index = int(hit[0].get("index", 0))
+            print(f"模式：按价格选档  (¥{tier_price} -> #{tier_index})")
+        elif tier_index >= 0:
+            print(f"模式：指定档位  (#{tier_index})")
+        else:
+            print("模式：阶梯式换档（逐档尝试）")
 
     return run_manual_grab(
         at=at,
@@ -1009,6 +1046,7 @@ def cmd_manual(args) -> int:
         tap_interval=float(getattr(args, "tap_interval", 0.05)),
         args_tiers_file=(explicit or ""),
         tier_index=tier_index,
+        tier_price=tier_price,
         no_wait=bool(getattr(args, "no_wait", False)),
         lead=float(getattr(args, "lead", 0.05)),
         refresh_before_confirm=not bool(getattr(args, "no_refresh", False)),
@@ -1237,6 +1275,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="只为**当前这台设备**标定，存成 tiers/tiers_<机型>.json")
     sp.add_argument("--shot", action="store_true",
                     help="生成画了序号的标注截图（看图确认 #N 是哪一档）")
+    sp.add_argument("--auto-price", action="store_true",
+                    help="自动读出每档价格（逐档点一下读底部价格，读完恢复预约）")
     sp.add_argument("--scroll-top", action="store_true",
                     help="（已默认开启）先滚到顶部再读")
     sp.add_argument("--no-scroll-top", action="store_true",
@@ -1323,6 +1363,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="档位表和当前设备对不上时也强行继续（危险）")
     sp.add_argument("--tier-index", type=int, default=-1,
                     help="只抢第几个档位（0 起）；不给就是阶梯式逐档尝试")
+    sp.add_argument("--tier-price", default="",
+                    help="按**价格**抢（最稳）：--tier-price 680。"
+                         "不受序号/页面排布变化影响")
     sp.add_argument("--dry-run", action="store_true", help="只检查就位与计划，不下发")
     sp.set_defaults(func=cmd_manual)
 

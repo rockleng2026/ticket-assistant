@@ -214,6 +214,7 @@ def run_manual_grab(
     tap_interval: float = 0.05,
     tiers: Optional[List[Dict[str, Any]]] = None,
     tier_index: int = -1,
+    tier_price: str = "",
     ladder_gap: float = 0.16,
     args_tiers_file: str = "",
     no_wait: bool = False,
@@ -285,10 +286,28 @@ def run_manual_grab(
         except Exception as exc:  # noqa: BLE001
             print(f"⚠ 档位表读取失败: {exc}")
 
-    # ★ 只抢指定的那一档（--tier-index N）：阶梯式换档就**不**用了。
+    # ★ 只抢指定的那一档（--tier-index N 或 --tier-price P）：阶梯式换档就**不**用了。
     #   阶梯式会依次点每一档 —— 点档位 = 改「去设置」的预约，
     #   用户明确要求「只抢指定的那一档」，所以这里必须只留一档。
-    if tiers and tier_index >= 0:
+    if tiers and tier_price:
+        # 按**价格**选档（最稳）：不受序号/排布变化影响
+        hit = [t for t in tiers if str(t.get("price") or "") == str(tier_price)]
+        if not hit:
+            have = [t.get("price") for t in tiers if t.get("price")]
+            print(f"✗ 档位表里没有 ¥{tier_price} 这一档")
+            print(f"   表里的价格: {have}")
+            return 2
+        if len(hit) > 1:
+            print(f"⚠ ¥{tier_price} 有 {len(hit)} 档，取第一个")
+        only = hit[0]
+        tier_index = int(only.get("index", 0))
+        print(f"只抢 ¥{tier_price}（表内 #{tier_index}）"
+              f" @ ({only['x']},{only['y']})")
+        tag = str(only.get("tag") or "")
+        if "缺货" in tag or "不可售" in tag or "售罄" in tag:
+            print(f"⚠ 这一档标着「{tag}」，点了也点不动（会白费几刀）")
+        tiers = [only]
+    elif tiers and tier_index >= 0:
         if tier_index >= len(tiers):
             print(f"✗ 档位表只有 {len(tiers)} 档，没有第 {tier_index} 档")
             return 2
