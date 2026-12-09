@@ -671,25 +671,19 @@ def _device_button_coord_cmd(axis: str = "x") -> str:
 
 
 def _device_probe_cmd(target_price: str = "") -> str:
-    """设备端**一次 dump** 拿全部信息，输出 `LX LY RBX RBY CURP`。
+    """设备端**读已 dump 的 xml**，输出 `LX LY RBX RBY CURP`。
+
+    ★ 不自己 dump —— dump 已经在后台跑好了（2~5 秒），
+      这里只是**解析**（毫秒级）。dump 是抢票的生死线，
+      绝不能在这里再同步跑一次。
 
     输出的含义：
       LX LY  : 目标票档的实时坐标（票档区第 $TI 档）
       RBX RBY: 主按钮（确定 / 立即提交）的实时中心坐标
       CURP   : 底部当前价格文本（**空 = 没选中任何档**）
-
-    ★ 为什么要「当前价格」：
-        2026-12-09 14:00 欧阳娜娜场实测，脚本盲点「档位 + 确定」，
-        结果点空了 20 轮都进不了单。
-        底部 `tv_price` 有值 = **确实有档被选中**，
-        而且值就是价格 -> 能直接判断「选中的是不是我要的那档」。
-        这样就能：
-          * 大麦已经自动勾选对了 -> 不用点档位，直接点确定（更快、无副作用）
-          * 没选中 / 选错了 -> 先点档位，再点确定
     """
     f = "/data/local/tmp/gpiao-p.xml"
-    return f"""uiautomator dump {f} >/dev/null 2>&1
-N=$((TI+2))
+    return f"""N=$((TI+2))
 B=$(sed -n '/tv_price_name/,$p' {f} | grep -o 'll_perform_item[^>]*bounds="[^"]*"' | sed -n "${{N}}p")
 X1=$(echo "$B" | cut -d'[' -f2 | cut -d',' -f1 | tr -dc '0-9')
 Y1=$(echo "$B" | cut -d'[' -f2 | cut -d',' -f2 | tr -dc '0-9')
@@ -776,20 +770,24 @@ def build_device_script(
         #   case 永远匹配不到 *NcovSkuActivity*，于是每次都走 rebuy 分支
         #   （2026-12-07 实测：日志里全是 rebuy，档位一次都没点过）。
         "act() {",
-        # ★★ 2026-12-07 22:55 / 23:05 两次实测修：**开售瞬间 dumpsys 会卡死**。
-        #   演进过程：
-        #     v1 `timeout 1 dumpsys | grep`      -> grep 卡在管道上，整个脚本卡死
-        #     v2 `dumpsys & ; kill -9 ; wait $P`  -> dumpsys 卡在**不可中断态(D state)**时
-        #                                        kill -9 也杀不掉 -> **wait 永远阻塞**，
-        #                                        还是卡死（23:05 实测两台又停在 step-buy）
-        #     v3 **绝不 wait**                   -> 只 sleep 固定时间，然后读文件。
-        #        读文件永远不会阻塞 -> act() 必定返回（最多 0.6s）。
-        #   F 可能是空（dumpsys 没写完）-> case 走默认分支，**照样点右下角**
-        #   （三页的右下角是同一个坐标，盲点不会出错）。
-        "  dumpsys window > /data/local/tmp/gpiao-dw.txt 2>/dev/null &",
-        "  ( sleep 0.5; kill -9 $! 2>/dev/null ) &",
-        "  sleep 0.55",
-        "  grep -m1 mCurrentFocus /data/local/tmp/gpiao-dw.txt 2>/dev/null",
+        # ★★ 速度（2026-12-09 实测，这是抢票的生死线）：
+        #   uiautomator dump 要 2~5 秒 —— 开抢窗口才 1~2 秒，等不起。
+        #   页面判断只要知道「现在在哪个 Activity」。
+        #   ★ 试过 dumpsys activity top（0.066 秒，最快）—— 但它返回的是
+        #     **后台** activity（实测拿到微信而不是当前页面），不可用！
+        #   用 dumpsys window | grep mCurrentFocus（0.098 秒，可靠）。
+        #   旧写法「后台跑 + 固定 sleep 0.55」= 每轮白等 0.55 秒。
+        #   现在改成「后台跑 + 等 done 标志（最多 0.3 秒）」：
+        #     正常 0.1 秒返回，dumpsys 卡死时 0.3 秒返回。
+        "  rm -f /data/local/tmp/gpiao-act.done",
+        "  ( dumpsys window | grep -m1 mCurrentFocus > /data/local/tmp/gpiao-act.txt 2>/dev/null; "
+        "    touch /data/local/tmp/gpiao-act.done ) &",
+        "  i=0",
+        "  while [ ! -f /data/local/tmp/gpiao-act.done ] && [ $i -lt 30 ]; do",
+        "    sleep 0.01",
+        "    i=$((i+1))",
+        "  done",
+        "  cat /data/local/tmp/gpiao-act.txt 2>/dev/null",
         "}",
         # isorder 只问「是不是下单页」，返回码语义（纯连点模式的刷新兜底用它）
         "isorder() {",
@@ -833,6 +831,7 @@ def build_device_script(
             "ORDERED=0",
             "SCROLLED=0",
             "SEL_OK=0",
+            "USEDP=0",
             f'TGTP="{target_price}"',
             "for TP in " + tier_list + "; do",
             "  [ $ORDERED -eq 1 ] && break",
@@ -873,35 +872,44 @@ def build_device_script(
                 "        esac",
             ]
         body += [
-            # ★★ 滚回顶部 + **实时取坐标**（第一次进票价页时做一次）★★
+            # ★★ **实时取坐标**（第一次进票价页时启动一次后台 dump）★★
             #   2026-12-07 23:21 实测踩过：标定是**开抢前**做的，
             #   开抢后大麦会重排票价页 -> 标定的坐标全偏 ->
             #   点在空白区 -> 底部 ¥0、「确定」是灰的 -> 点了 7 轮都没进单。
+            #
+            # ★★ 速度（2026-12-09，用户反馈「太慢，紧俏的票早被抢完」）：
+            #   uiautomator dump 要 2~5 秒（开抢窗口才 1~2 秒）。
+            #   所以：**后台**跑 dump，主流程不等它 ——
+            #     第 1 轮：直接用**标定坐标**点（布局没变就是对的）
+            #     后面轮次：dump 出来了就用**实时坐标**（布局变了也能救）
+            #   另外**不再 swipe 回顶部** —— dump 给的就是当前滚动位置的坐标，
+            #   回顶部纯属白花 400ms + 多等一次渲染。
             "      *NcovSkuActivity*|*sku*|*SeatActivity*)",
             "        if [ $SCROLLED -eq 0 ]; then",
             "          SCROLLED=1",
-            f'          echo "$(date +%s%3N) scroll-top" >> {log_path}',
-            # 从下往上拉 = 内容下移 = 回到顶部。
-            # ★ 只拉 1 次（实测 1 次就能从「滚到预约档位」回到顶部）；
-            #   2 次要多花 400ms，进单就慢到 1.4s 了。
-            f"          input swipe {int(bx)} {int(by * 0.80)} {int(bx)} {int(by * 0.25)} 200",
-            "          sleep 0.40",
-            # ★★ **一次 probe 拿全部**（档位坐标 / 按钮坐标 / 当前选中价）
-            "          P=$(" + _device_probe_cmd() + ")",
+            # ★ --compressed：实测 4.6s -> 2.1s，文件 40KB -> 407 字节
+            "          rm -f /data/local/tmp/gpiao-p.done",
+            "          ( uiautomator dump --compressed /data/local/tmp/gpiao-p.xml "
+            ">/dev/null 2>&1; touch /data/local/tmp/gpiao-p.done ) &",
+            "        fi",
+            # dump 好了就用实时坐标（档位 + 按钮 + 当前选中价）
+            "        if [ -f /data/local/tmp/gpiao-p.done ] && [ $USEDP -eq 0 ]; then",
+            "          USEDP=1",
+            # probe 是**多行** shell 代码 —— 必须用 \n 连接成一行，
+            # 否则 $( ) 里出现换行会变成语法错误。
+            "          P=$(" + _device_probe_cmd().replace("\n", "; ") + ")",
             "          LX=$(echo $P | cut -d' ' -f1)",
             "          LY=$(echo $P | cut -d' ' -f2)",
             "          RBX=$(echo $P | cut -d' ' -f3)",
             "          RBY=$(echo $P | cut -d' ' -f4)",
             "          CURP=$(echo $P | cut -d' ' -f5)",
             f'          echo "$(date +%s%3N) probe $LX,$LY btn=$RBX,$RBY cur=$CURP" >> {log_path}',
-            # 实时坐标优先（开抢后大麦会重排页面）
             '          if [ -n "$LX" ] && [ -n "$LY" ]; then TX=$LX; TY=$LY; fi',
             '          if [ -n "$RBX" ] && [ -n "$RBY" ]; then BX=$RBX; BY=$RBY; fi',
             # ★★ 判断「有没有选中」：
             #    CURP 非空 = 有档被选中（底部显示了价格）
             #    ★ TGTP 必须非空才允许「跳过点档位」——
             #      否则大麦默认勾的是**别的档**也会被当成选对了 -> 用错档。
-            #      档位表里没有价格时，就老老实实每次都点目标档位。
             '          if [ -n "$TGTP" ] && [ -n "$CURP" ] && [ "$CURP" = "$TGTP" ]; then',
             "            SEL_OK=1",
             '            echo "$(date +%s%3N) already-selected $CURP" >> {log_path}',
@@ -911,7 +919,7 @@ def build_device_script(
             '        if [ $SEL_OK -eq 0 ]; then',
             f'          echo "$(date +%s%3N) tier-$TX-$TY r$R" >> {log_path}',
             f"          input tap $TX $TY",
-            "          sleep 0.24",
+            "          sleep 0.20",
             "        fi",
             f'        echo "$(date +%s%3N) confirm r$R" >> {log_path}',
             f"        input tap $BX $BY",

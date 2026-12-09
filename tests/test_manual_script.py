@@ -188,13 +188,44 @@ def test_act_outputs_page_name_not_return_code():
     """
     s = _gen(TIERS)
     # act 里必须有 dumpsys 输出
-    assert "grep -m1 mCurrentFocus" in s
+    # ★ dumpsys activity top 虽然快（0.066s）但返回的是**后台** activity
+    #   （实测拿到微信而不是当前页面）—— 不可用！
+    assert "dumpsys activity top" not in s, "activity top 不可靠"
+    assert "mCurrentFocus" in s, "要用 dumpsys window 的 mCurrentFocus"
     # act 里不能只有 case/return（那说明只返回码）
     act_body = s[s.index("act() {"):s.index("isorder() {")]
     assert "return 0" not in act_body, "act() 不该只返回码，要输出页面名"
     assert "return 1" not in act_body
     # 调用处用 F=$(act) 拿页面名
     assert "F=$(act)" in s
+
+
+def test_act_is_fast():
+    """act() 不能有固定的长 sleep —— 每轮都白等就抢不赢了。
+
+    2026-12-09 实测：旧写法「后台跑 + sleep 0.55」= 每轮 0.55 秒；
+    改成「等 done 标志，最多 0.2 秒」= 正常 0.07 秒返回。
+    """
+    s = _gen(TIERS)
+    act_body = s[s.index("act() {"):s.index("isorder() {")]
+    assert "sleep 0.55" not in act_body, "固定 0.55 秒太慢"
+    assert "sleep 0.5" not in act_body
+    assert "gpiao-act.done" in act_body, "应该等 done 标志（轮询式）"
+
+
+def test_dump_is_background_and_compressed():
+    """★ dump 必须**后台**跑 + 用 --compressed。
+
+    2026-12-09 实测：uiautomator dump 要 2~5 秒（开抢窗口才 1~2 秒），
+    --compressed 是 2.1 秒（文件 40KB -> 407 字节）。
+    后台跑 = 主流程不等它，先用标定坐标点一轮。
+    """
+    s = _gen(TIERS)
+    assert "uiautomator dump --compressed" in s
+    assert "gpiao-p.done" in s
+    idx = s.index("uiautomator dump --compressed")
+    assert "&" in s[idx:idx + 200], "dump 应该后台跑"
+    assert "scroll-top" not in s, "不需要 swipe 回顶部了（白花 400ms）"
 
 
 def test_pure_rapid_mode_uses_act_with_timeout():
