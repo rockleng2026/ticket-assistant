@@ -646,6 +646,19 @@ def build_device_script(
         #   分不开（2026-12-07 RMX5090 就是这样白等的）。
         #   有这行，`cat manual-grab.log` 一眼就能看出脚本到底起没起。
         f'echo "$(date +%s%3N) script-armed" >> {log_path}',
+        # ★★ 等待触发：**先睡后自旋**，不要全程自旋！
+        #   2026-12-09 13:00 实测：RMX5090 脚本**在等待期间就死了**
+        #   （日志只有 script-armed，没有 fired；进程也没了）。
+        #   原因：老写法每 20ms fork 一次 `date`，等 24 分钟 = **7.2 万次 fork**
+        #   -> Android 的进程管理把它杀了（lmkd / cgroup 限制）。
+        #   修法：先 `sleep` 到离目标 ~300ms，再自旋对齐（只 fork 十几次）。
+        #   精度：sleep 过冲实测几十 ms（12-06 记录），自旋段补回来。
+        "N=$(date +%s%3N)",
+        "D=$((T-N))",
+        "if [ $D -gt 400 ]; then",
+        "  S=$((D/1000 - 1))",
+        "  [ $S -gt 0 ] && sleep $S",
+        "fi",
         # 末段自旋对齐：sleep 在 toybox 上过冲能到几十毫秒
         "while : ; do",
         "  N=$(date +%s%3N)",

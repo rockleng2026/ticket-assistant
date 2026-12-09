@@ -356,6 +356,16 @@ T={target_dev_ms}
     # ★ 心跳：脚本一启动就写一行 —— 一眼就能看出脚本起没起
     #   （1.0 manual 那边因为缺这个，RMX5090 白等了 24 分钟）
     body += f"""echo "$(now_ms) script-armed" >> {LOG}
+# ★★ 等待触发：**先睡后自旋**（2026-12-09 13:00 实测教训）
+#   老写法每 20ms fork 一次 date，等 24 分钟 = 7.2 万次 fork
+#   -> Android 把它杀了（日志只有 script-armed、没有 fired）。
+#   现在先 sleep 到离目标 ~400ms，再自旋（只 fork 十几次）。
+N=$(now_ms)
+D=$((T-N))
+if [ $D -gt 400 ]; then
+  S=$((D/1000 - 1))
+  [ $S -gt 0 ] && sleep $S
+fi
 while : ; do
   N=$(now_ms)
   [ $N -ge $T ] && break
