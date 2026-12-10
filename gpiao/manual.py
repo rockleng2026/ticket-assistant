@@ -44,8 +44,76 @@ ACT_SKU = ("NcovSkuActivity", "sku")               # 票价页
 ACT_ORDER = ("DmOrderActivity", "ultron.view.activity")
 # 连点模式下，这三个页面的右下角都是「主按钮」，从哪个页面开始都能接着点
 ACT_ANY = ACT_DETAIL + ACT_SKU + ACT_ORDER
+# ★ 只要 activity 属于 cn.damai 包，就说明**人在大麦里**（首页/搜索/我的 等）。
+#   2026-12-10 实测踩到：自动拉回前台后落在 cn.damai/.homepage.MainActivity，
+#   而 ACT_ANY 里没有首页 -> 还是判「不在大麦」直接退出。
+ACT_DAMAI = ("cn.damai",)
 
 DEFAULT_BUTTON = (798, 2613)
+
+
+def _where_of(act: str) -> str:
+    """把 activity 名翻成中文页面名（给提示用）。"""
+    low = (act or "").lower()
+    if any(m.lower() in low for m in ACT_DETAIL):
+        return "详情页"
+    if any(m.lower() in low for m in ACT_SKU):
+        return "票价页"
+    if any(m.lower() in low for m in ACT_ORDER):
+        return "下单页"
+    if "cn.damai" in low:
+        return "首页"
+    return "其它页面"
+
+
+def _nav_to_show(d: u2.Device, show: str) -> bool:
+    """用大麦的搜索框自己找到这场演出并打开详情页。
+
+    2026-12-10 实测：用户被微信弹窗带离详情页后，脚本拉回大麦只能到首页，
+    首页没有「立即购票」按钮 -> 任务没法设置。
+    大麦首页顶部有搜索框（homepage_header_search），搜索历史里常常就有
+    刚看过的演出 —— 点它 -> 搜索结果 -> 第一个匹配项 -> 详情页。
+    """
+    try:
+        # 1) 点搜索框
+        box = d(resourceId="cn.damai:id/homepage_header_search")
+        if box.count == 0:
+            box = d(resourceId="cn.damai:id/homepage_header_search_layout")
+        if box.count == 0:
+            return False
+        box[0].click()
+        time.sleep(2.0)
+
+        # 2) 输入演出名
+        et = d(resourceId="cn.damai:id/search_edit_text")
+        if et.count == 0:
+            et = d(className="android.widget.EditText")
+        if et.count:
+            try:
+                et[0].set_text(show)
+            except Exception:  # noqa: BLE001
+                return False
+            time.sleep(0.8)
+            d.shell("input keyevent KEYCODE_ENTER")
+            time.sleep(2.5)
+
+        # 3) 在结果里找匹配项并点开
+        for _ in range(3):
+            for node in d(textContains=show):
+                try:
+                    node.click()
+                    time.sleep(3.0)
+                    act = _current_activity(d)
+                    if any(m.lower() in act.lower() for m in ACT_ANY):
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+            # 结果里没有就退回去再试
+            d.shell("input keyevent KEYCODE_BACK")
+            time.sleep(1.5)
+        return False
+    except Exception:  # noqa: BLE001
+        return False
 
 
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -83,10 +151,40 @@ def _now_ms() -> int:
 
 
 def _current_activity(d: u2.Device) -> str:
+    """当前前台 activity。
+
+    ★ 2026-12-10 实测踩坑：`dumpsys window | grep mCurrentFocus` 会**被浮窗抢走**。
+      微信/QQ 的弹窗（com.tencent.mm/.ui.LauncherUI、.ui.ConversationList）
+      一盖上来，mCurrentFocus 就变成微信 —— 但大麦的 activity 才是真正在跑的那个。
+      结果：用户明明停在张韶涵详情页，脚本却说「不在大麦的演出页面」。
+
+    现在用**多个来源交叉验证**，只要有任一指向大麦就算在大麦：
+      1) dumpsys activity activities | grep topResumedActivity  <- 最准（浮窗不算）
+      2) dumpsys activity activities | grep mResumedActivity
+      3) dumpsys window | grep mFocusedApp
+      4) u2 的 app_current()                                    <- 兜底
+    """
+    for cmd in (
+        "dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'",
+        "dumpsys window | grep -m1 mFocusedApp",
+        "dumpsys window | grep -m1 mCurrentFocus",
+    ):
+        try:
+            r = d.shell(cmd, timeout=10)
+            txt = (r.output or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if not txt:
+            continue
+        if "cn.damai" in txt:
+            # 抽 activity 名：ActivityRecord{... u0 cn.damai/xxx.yyy t123}
+            name = txt.split("cn.damai/")[-1].split()[0] if "cn.damai/" in txt else txt
+            return f"cn.damai/{name}"
     try:
-        return d.app_current()["activity"] or ""
+        act = d.app_current()["activity"] or ""
     except Exception:  # noqa: BLE001
-        return ""
+        act = ""
+    return act
 
 
 def _page_title(d: u2.Device) -> str:
@@ -250,10 +348,66 @@ def run_manual_grab(
 
     # ---------------- 就位检查 ----------------
     deadline = time.monotonic() + max(0.0, wait_ready)
+    # ★ 2026-12-10 实测踩坑：微信/QQ 的弹窗一盖上来就判「不在大麦」，
+    #   用户明明停在张韶涵详情页，脚本却直接退出 -> 任务没设成功。
+    #   现在改成：**先自己把大麦拉回前台**再复检（不影响用户的场次状态，
+    #   大麦会回到它自己的当前页面），还是不行才报错。
+    pulled = False
     while True:
         act = _current_activity(d)
-        if any(m.lower() in act.lower() for m in ACT_ANY):
+        low = act.lower()
+        # 人**在大麦里**（任意页面）-> 不算「不在大麦」，进入下一步判断
+        in_damai = any(m.lower() in low for m in ACT_DAMAI)
+        # 但要真的能开抢，还得是**详情页/票价页/下单页**（首页没「立即购票」）
+        if any(m.lower() in low for m in ACT_ANY):
             break
+        if in_damai and not pulled:
+            # 在大麦里但不是详情页 -> 说明被拉到了首页，
+            #   试试「后退」回到详情页
+            print(f"… 在大麦的{_where_of(act)}，返回上一页找演出详情页…")
+            try:
+                d.shell("input keyevent KEYCODE_BACK", timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+            pulled = True
+            time.sleep(2.0)
+            act = _current_activity(d)
+            low = act.lower()
+            if any(m.lower() in low for m in ACT_ANY):
+                print("✓ 已回到演出详情页")
+                break
+        if not pulled:
+            print(f"… 当前不在大麦（{act}），自动把大麦拉回前台…")
+            try:
+                d.shell("am start -n cn.damai/.homepage.MainActivity", timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
+            pulled = True
+            time.sleep(2.5)
+            act = _current_activity(d)
+            low = act.lower()
+            if any(m.lower() in low for m in ACT_ANY):
+                print("✓ 已自动拉回大麦")
+                break
+            if any(m.lower() in low for m in ACT_DAMAI):
+                print("… 已拉回大麦首页，返回上一页找演出详情页…")
+                try:
+                    d.shell("input keyevent KEYCODE_BACK", timeout=10)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(2.0)
+                act = _current_activity(d)
+                low = act.lower()
+                if any(m.lower() in low for m in ACT_ANY):
+                    print("✓ 已回到演出详情页")
+                    break
+                # 还是回不去 -> 用大麦的搜索框自己找演出
+                if show and _nav_to_show(d, show):
+                    act = _current_activity(d)
+                    low = act.lower()
+                    if any(m.lower() in low for m in ACT_ANY):
+                        print(f"✓ 已自动打开「{show}」的详情页")
+                        break
         if time.monotonic() > deadline:
             print("✗ 当前不在大麦的演出页面")
             print(f"   现在的页面: {act}")
@@ -817,8 +971,17 @@ def build_device_script(
         #   旧写法「后台跑 + 固定 sleep 0.55」= 每轮白等 0.55 秒。
         #   现在改成「后台跑 + 等 done 标志（最多 0.3 秒）」：
         #     正常 0.1 秒返回，dumpsys 卡死时 0.3 秒返回。
+        #
+        # ★★ 2026-12-10 实测再踩一次：mCurrentFocus **会被浮窗抢走**！
+        #   微信/QQ 的弹窗（com.tencent.mm/.ui.LauncherUI、.ui.ConversationList）
+        #   一盖上来，mCurrentFocus 就变成微信 —— 可大麦其实还在前台跑，
+        #   于是脚本判成「不在大麦页面」，就退出了（用户明明停在详情页！）。
+        #   修：**三个来源一起查**，只要有任一指向大麦就算大麦；
+        #     topResumedActivity 最准（它只认 resumed 的 activity，浮窗不算）。
         "  rm -f /data/local/tmp/gpiao-act.done",
-        "  ( dumpsys window | grep -m1 mCurrentFocus > /data/local/tmp/gpiao-act.txt 2>/dev/null; "
+        "  ( { dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity';"
+        "      dumpsys window 2>/dev/null | grep -m1 -E 'mFocusedApp|mCurrentFocus'; } "
+        "    > /data/local/tmp/gpiao-act.txt 2>/dev/null; "
         "    touch /data/local/tmp/gpiao-act.done ) &",
         "  i=0",
         "  while [ ! -f /data/local/tmp/gpiao-act.done ] && [ $i -lt 30 ]; do",
