@@ -194,9 +194,29 @@ def list_tiers(serial: str = "", do_scroll: bool = False) -> dict:
     out: dict = {"tiers": tiers, "scroll": "top" if do_scroll else "current",
                  # 滚动基准：「票档」标题的 y（换机型/换滚动位置时的对照物）
                  "price_title_y": price_top}
+    # ★ 记下**演出名** —— 档位表是**按场次**的（不同演出档位数量/顺序都不同）。
+    #   2026-12-09 实测踩过：用刘若英的档位表去抢张韶涵 ->
+    #   坐标全错、序号也对不上，脚本点了 20 轮都白点。
+    #   抢票时拿 --show 的关键词跟它比对，不匹配就直接报错。
+    show = _read_show_name(serial, ns)
+    if show:
+        out["show"] = show
     if not tiers:
         out["error"] = _why_no_tiers(serial, ns)
     return out
+
+
+def _read_show_name(serial: str, ns=None) -> str:
+    """读当前页面的演出名（详情页/票价页的标题）。"""
+    if ns is None:
+        ns = _dump_nodes(dump_xml(serial))
+    parts = []
+    for r, t, b in ns:
+        if r in ("title_tv", "project_title_tv1", "project_title_tv2") and t:
+            parts.append(t.strip())
+        if parts:
+            break
+    return " ".join(p for p in parts if p)
 
 
 def attach_prices(serial: str, tiers: List[dict]) -> List[dict]:

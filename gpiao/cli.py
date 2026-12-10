@@ -1008,6 +1008,25 @@ def cmd_manual(args) -> int:
             return 2
         if problem:
             print(f"⚠ {problem}")
+        # ★★ 档位表是**按场次**的 —— 必须校验演出名！
+        #   2026-12-09 实测：用刘若英的档位表去抢张韶涵，
+        #   坐标全错、序号也对不上 -> 点了 20 轮都白点。
+        if tiers_file and getattr(args, "show", ""):
+            try:
+                tdata = json.loads(io.open(tiers_file, encoding="utf-8").read())
+            except Exception:  # noqa: BLE001
+                tdata = {}
+            f_show = str(tdata.get("show") or "")
+            if f_show:
+                kw = args.show
+                if kw not in f_show and f_show.find(kw) < 0:
+                    print(f"✗ 档位表是**另一个演出**标定的：")
+                    print(f"     档位表里的演出: {f_show}")
+                    print(f"     你要抢的    : {kw}")
+                    print("   档位坐标跟场次绑定，用错表会全部点空。")
+                    print(f"   请重新标定: python -m gpiao tiers --device")
+                    return 2
+                print(f"✓ 档位表演出匹配: {f_show}")
         if tier_price:
             # 按**价格**选档 —— 不受序号/排布变化影响（最稳）
             try:

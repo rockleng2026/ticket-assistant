@@ -200,6 +200,21 @@ def check_deployed(serial: str = "") -> int:
     return 0
 
 
+def _count_running_scripts(serial: str) -> int:
+    """设备上有几个连点脚本在跑（用于提示「重新部署会替换旧的」）。"""
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell",
+             "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
+             "case \"$c\" in */data/local/tmp/manual-grab.sh*) echo x;; esac; done | wc -l"],
+            capture_output=True, text=True, timeout=20,
+        )
+        lines = (r.stdout or "0").strip().splitlines()
+        return int(lines[-1].strip()) if lines and lines[-1].strip().isdigit() else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def run_manual_grab(
     at: str,
     serial: str = "",
@@ -352,6 +367,13 @@ def run_manual_grab(
         print("\n(dry-run：不下发脚本)")
         return 0
 
+    # ★ 提醒：设备上已经有脚本在跑的话，这次部署会**替换**它
+    #   （2026-12-09 16:00 实测：重新部署把旧脚本杀了 -> 旧的那场直接没触发）
+    n = _count_running_scripts(serial)
+    if n:
+        print(f"⚠ 设备上已有 {n} 个连点脚本在跑 —— 本次部署会**替换**它们"
+              f"（旧的那场将不会触发）")
+
     # ---------------- 下发设备端连点脚本 ----------------
     log_path = "/data/local/tmp/manual-grab.log"
     script_path = "/data/local/tmp/manual-grab.sh"
@@ -370,9 +392,25 @@ def run_manual_grab(
     # ★ 先杀掉**旧脚本进程**再下发。
     #   重复部署（改了时间/档位后重跑）时旧进程还在跑，
     #   两个脚本同时点 -> 日志交错、t-end 出现多次（2026-12-07 实测）。
+    #   ⚠ 2026-12-09 16:00 实测踩过：16:00 部署完，16:03 又部署一次
+    #     -> 旧的被杀 -> **16:00 那场直接没触发**（进程都没等到触发点）。
+    #     所以这里要把「杀掉了几个旧进程」告诉用户，别以为是 bug。
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell",
+             "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
+             "case \"$c\" in */data/local/tmp/manual-grab.sh*) echo x;; esac; done | wc -l"],
+            capture_output=True, text=True, timeout=20,
+        )
+        old = (r.stdout or "0").strip().splitlines()
+        old = old[-1].strip() if old else "0"
+    except Exception:  # noqa: BLE001
+        old = "?"
     subprocess.run(["adb", "-s", serial, "shell", "pkill -f manual-grab.sh"],
                    capture_output=True, timeout=15, check=False)
-    time.sleep(0.4)
+    time.sleep(0.5)
+    if old not in ("0", "?", ""):
+        print(f"⚠ 已停掉 {old} 个旧的连点脚本（重新部署会替换它们）")
     subprocess.run(["adb", "-s", serial, "shell", f"rm -f {log_path}"],
                    capture_output=True, timeout=15, check=False)
     subprocess.run(["adb", "-s", serial, "push", local, script_path],
