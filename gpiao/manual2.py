@@ -500,7 +500,12 @@ esac
         print(f"   本地文件: {local}")
         return 3
 
-    subprocess.run(["adb", "-s", serial, "shell", f"nohup {SH} >/dev/null 2>&1 &"],
+    # ★ 必须用 setsid + </dev/null（2026-12-11 实测）：
+    #   `nohup {SH} >/dev/null 2>&1 &` 的进程**起来就死** ——
+    #   adb shell 的父 shell 退出时 adbd 会把它启动的后台子进程一起收掉。
+    #   setsid 新建独立 session，adbd 收不掉（见 manual.py 里的详细实测）。
+    subprocess.run(["adb", "-s", serial, "shell",
+                    f"setsid {SH} </dev/null >/dev/null 2>&1 &"],
                    capture_output=True, timeout=10)
     time.sleep(0.8)
 

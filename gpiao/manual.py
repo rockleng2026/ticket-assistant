@@ -741,8 +741,21 @@ def run_manual_grab(
         print(f"   本地文件: {local}")
         return 3
 
-    subprocess.run(["adb", "-s", serial, "shell", f"nohup {script_path} >/dev/null 2>&1 &"],
-                   capture_output=True, timeout=10, check=False)
+    # ★★★ 启动方式：**必须用 setsid + 关闭 stdin**（2026-12-11 实测踩坑）：
+    #   老写法 `nohup {script} >/dev/null 2>&1 &` 的进程**起来就死**（0 次心跳）。
+    #   原因：`adb shell` 的父 shell 退出时，adbd 会把它启动的后台子进程一起收掉
+    #   —— nohup 只挡 SIGHUP，挡不住 adbd 的进程组清理。
+    #   实测四种写法（心跳 5 秒一次，拔线后看还剩几行）：
+    #     nohup x.sh &                         -> 0 行  ❌ 立刻死
+    #     nohup setsid x.sh < /dev/null &      -> 0 行  ❌ 立刻死
+    #     setsid nohup x.sh < /dev/null &      -> 1 行  ⚠️ 勉强
+    #     setsid x.sh < /dev/null >/dev/null 2>&1 &  -> 5 行  ✓ 活着
+    #   setsid 新建 session，进程组独立，adbd 收不掉它；</dev/null 是关键
+    #   （否则 stdin 指向已关闭的管道，脚本读 stdin 会收到 SIGPIPE）。
+    subprocess.run(
+        ["adb", "-s", serial, "shell",
+         f"setsid {script_path} </dev/null >/dev/null 2>&1 &"],
+        capture_output=True, timeout=10, check=False)
 
     # ★ 下发后必须**读回验证**：目标时刻、坐标、连点次数
     #   （2026-12-02 手算 epoch 差 18 小时，10:00 那一刻什么都没点）
@@ -1086,19 +1099,29 @@ def build_device_script(
         #   分不开（2026-12-07 RMX5090 就是这样白等的）。
         #   有这行，`cat manual-grab.log` 一眼就能看出脚本到底起没起。
         f'echo "$(date +%s%3N) script-armed" >> {log_path}',
-        # ★★ 等待触发：**先睡后自旋**，不要全程自旋！
+        # ★★ 等待触发：**分段心跳**，不要一次长 sleep，也不要全程自旋！
         #   2026-12-09 13:00 实测：RMX5090 脚本**在等待期间就死了**
         #   （日志只有 script-armed，没有 fired；进程也没了）。
         #   原因：老写法每 20ms fork 一次 `date`，等 24 分钟 = **7.2 万次 fork**
         #   -> Android 的进程管理把它杀了（lmkd / cgroup 限制）。
         #   修法：先 `sleep` 到离目标 ~300ms，再自旋对齐（只 fork 十几次）。
         #   精度：sleep 过冲实测几十 ms（12-06 记录），自旋段补回来。
+        #
+        # ★★★ 2026-12-11 再改：**分段 sleep（每段 <= 30 秒）**。
+        #   原因：手机放着不管会进 Doze（深度休眠），此时进程会被
+        #   **冻结**（cgroup freezer）—— 表现就是「进程还在但不再推进」。
+        #   2026-12-11 RMX5090 实测：armed 后 414 秒都没到点，
+        #   而更早的 Mate30（USB 全程连着）是正常触发的。
+        #   分段 sleep 每次最多 30 秒就醒一次，Doze 冻结不了它。
         "N=$(date +%s%3N)",
         "D=$((T-N))",
-        "if [ $D -gt 400 ]; then",
-        "  S=$((D/1000 - 1))",
+        "while [ $D -gt 400 ]; do",
+        "  S=$((D/1000))",
+        "  if [ $S -gt 30 ]; then S=30; fi",
         "  [ $S -gt 0 ] && sleep $S",
-        "fi",
+        "  N=$(date +%s%3N)",
+        "  D=$((T-N))",
+        "done",
         # 末段自旋对齐：sleep 在 toybox 上过冲能到几十毫秒
         "while : ; do",
         "  N=$(date +%s%3N)",
