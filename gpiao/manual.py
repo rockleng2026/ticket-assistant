@@ -71,21 +71,36 @@ def _nav_to_show(d: u2.Device, show: str) -> bool:
 
     2026-12-10 实测：用户被微信弹窗带离详情页后，脚本拉回大麦只能到首页，
     首页没有「立即购票」按钮 -> 任务没法设置。
-    大麦首页顶部有搜索框（homepage_header_search），搜索历史里常常就有
-    刚看过的演出 —— 点它 -> 搜索结果 -> 第一个匹配项 -> 详情页。
+    大麦的搜索历史里常常就有刚看过的演出（实测「李健」「李健深圳演唱会」）
+    —— 点它比打字快得多，也不容易打错字。
     """
     try:
-        # 1) 点搜索框
-        box = d(resourceId="cn.damai:id/homepage_header_search")
-        if box.count == 0:
-            box = d(resourceId="cn.damai:id/homepage_header_search_layout")
-        if box.count == 0:
-            return False
-        box[0].click()
-        time.sleep(2.0)
+        # 1) 如果**不在搜索页**，先点搜索框进搜索页
+        if "search" not in (_current_activity(d) or "").lower():
+            box = d(resourceId="cn.damai:id/homepage_header_search")
+            if box.count == 0:
+                box = d(resourceId="cn.damai:id/homepage_header_search_layout")
+            if box.count == 0:
+                return False
+            box[0].click()
+            time.sleep(2.5)
 
-        # 2) 输入演出名
-        et = d(resourceId="cn.damai:id/search_edit_text")
+        # 2) 先试**历史搜索**（最省事：不用打字）
+        for _ in range(2):
+            for node in d(text=show):
+                try:
+                    node.click()
+                    time.sleep(3.0)
+                    if _on_show_page(d, show):
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+            break
+
+        # 3) 历史没有 -> 自己打字搜
+        et = d(resourceId="cn.damai:id/header_search_v2_input")
+        if et.count == 0:
+            et = d(resourceId="cn.damai:id/search_edit_text")
         if et.count == 0:
             et = d(className="android.widget.EditText")
         if et.count:
@@ -93,27 +108,96 @@ def _nav_to_show(d: u2.Device, show: str) -> bool:
                 et[0].set_text(show)
             except Exception:  # noqa: BLE001
                 return False
-            time.sleep(0.8)
+            time.sleep(1.0)
             d.shell("input keyevent KEYCODE_ENTER")
-            time.sleep(2.5)
+            time.sleep(3.0)
 
-        # 3) 在结果里找匹配项并点开
+        # 4) 在结果里找匹配项并点开
         for _ in range(3):
             for node in d(textContains=show):
                 try:
                     node.click()
                     time.sleep(3.0)
-                    act = _current_activity(d)
-                    if any(m.lower() in act.lower() for m in ACT_ANY):
+                    if _on_show_page(d, show):
                         return True
                 except Exception:  # noqa: BLE001
                     continue
-            # 结果里没有就退回去再试
             d.shell("input keyevent KEYCODE_BACK")
             time.sleep(1.5)
         return False
     except Exception:  # noqa: BLE001
         return False
+
+
+def _dismiss_popups(d: u2.Device) -> int:
+    """关掉大麦的各种弹窗（重要通知 / 实名制观演 / 隐私政策…）。
+
+    ★ 2026-12-11 Mate30 实测：详情页上盖着
+      「【宁波站新开观演席位通知】」和「实名制观演」两个弹窗，
+      **挡住了「立即购票」按钮** —— 坐标虽然对，点上去只点到弹窗。
+      而且弹窗的「确认并知悉」在屏幕中间，跟右下角按钮不重叠，
+      所以光点右下角是点不掉的。
+    """
+    labels = ("确认并知悉", "我知道了", "知道了", "同意并继续", "同意", "继续", "取消")
+    n = 0
+    for _ in range(6):
+        x = d.dump_hierarchy()
+        # 只找**弹窗里**的按钮（id 带 dialog / theme_dialog）
+        btn = None
+        for m in re.finditer(r'<node[^>]*?>', x):
+            s = m.group(0)
+            t = re.search(r'text="([^"]*)"', s)
+            rid = re.search(r'resource-id="([^"]*)"', s)
+            if not (t and rid):
+                continue
+            if "dialog" not in rid.group(1).lower():
+                continue
+            txt = t.group(1).strip()
+            if txt and len(txt) < 20 and 'tip_content' not in rid.group(1):
+                btn = (txt, s)
+                break
+        if not btn:
+            break
+        # 优先点已知文案
+        target = None
+        for lab in labels:
+            for m in re.finditer(r'<node[^>]*?>', x):
+                s = m.group(0)
+                t = re.search(r'text="([^"]*)"', s)
+                rid = re.search(r'resource-id="([^"]*)"', s)
+                b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', s)
+                if not (t and rid and b):
+                    continue
+                if t.group(1).strip() != lab:
+                    continue
+                if "dialog" not in rid.group(1).lower():
+                    continue
+                x1, y1, x2, y2 = map(int, b.groups())
+                target = ((x1 + x2) // 2, (y1 + y2) // 2)
+                break
+            if target:
+                break
+        if not target:
+            break
+        try:
+            d.click(*target)
+        except Exception:  # noqa: BLE001
+            break
+        n += 1
+        time.sleep(1.2)
+    return n
+
+
+def _on_show_page(d: u2.Device, show: str) -> bool:
+    """现在是不是在演出详情页（activity 对 + 标题里有演出名）。"""
+    act = _current_activity(d)
+    if not any(m.lower() in act.lower() for m in ACT_ANY):
+        return False
+    if show:
+        title = _page_title(d)
+        if title and show not in title:
+            return False
+    return True
 
 
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -193,9 +277,19 @@ def _page_title(d: u2.Device) -> str:
     标题被拆成两个节点：project_title_tv1 = 「深圳·黎明ROBBABA演唱会2026 - 深圳站」
     的前半、project_title_tv2 = 「演唱会-深圳站」的后半。
     只读一个会漏掉关键词，所以两个都拼上。
+
+    ★ 2026-12-11 实测：不同版本大麦的标题 id **不一样**：
+      RMX5090（旧版）: project_title_tv1 / project_title_tv2
+      Mate30 （新版）: info_v2_title_tv1 / info_v2_title_tv2
+    只认旧的 -> Mate30 上永远读到空标题（「(标题读不到)」），
+    也就没法校验「是不是这场演出」。这里把两种都试。
     """
+    ids = (
+        "cn.damai:id/project_title_tv1", "cn.damai:id/project_title_tv2",
+        "cn.damai:id/info_v2_title_tv1", "cn.damai:id/info_v2_title_tv2",
+    )
     parts = []
-    for rid in ("cn.damai:id/project_title_tv1", "cn.damai:id/project_title_tv2"):
+    for rid in ids:
         try:
             nodes = d(resourceId=rid)
             for i in range(nodes.count):
@@ -298,6 +392,28 @@ def check_deployed(serial: str = "") -> int:
     return 0
 
 
+def _resolve_restore_activity(d: u2.Device, act: str) -> str:
+    """算出「跑偏时用来精确恢复」的 activity 名。
+
+    ★ 2026-12-11 实测（Mate30）：
+        am start -n cn.damai/...ProjectDetailActivity  -> **精确回到这场演出的详情页** ✓
+        am start --activity-clear-top ...               -> 只剩大麦首页 ✗
+        am start --activity-reorder-to-front 首页        -> 只剩大麦首页 ✗
+      大麦的详情页和首页在**同一个 Task** 里，am start 会把它带到前台。
+
+    所以：部署时人在详情页/票价页/下单页 -> 记下它；人在首页 -> 记下也没用
+    （首页恢复回去也没有「立即购票」），这时返回空字符串，设备端会退回拉大麦首页。
+    """
+    if not act:
+        return ""
+    # act 形如 "cn.damai/.trade.newtradeorder.ui.projectdetail.ui.activity.ProjectDetailActivity"
+    if "cn.damai" not in act:
+        return ""
+    if any(m.lower() in act.lower() for m in ACT_DETAIL + ACT_SKU + ACT_ORDER):
+        return act
+    return ""
+
+
 def _count_running_scripts(serial: str) -> int:
     """设备上有几个连点脚本在跑（用于提示「重新部署会替换旧的」）。"""
     try:
@@ -347,74 +463,99 @@ def run_manual_grab(
     d = u2.connect(serial)
 
     # ---------------- 就位检查 ----------------
-    deadline = time.monotonic() + max(0.0, wait_ready)
+    # ★ 自动恢复至少给 1 轮机会（即使 wait_ready=0）：
+    #   2026-12-11 实测在**搜索页**时直接报「不在大麦」就退出了 ——
+    #   而搜索页是可以自动搜出这场演出的，只差一步。
+    deadline = time.monotonic() + max(float(wait_ready), 45.0)
     # ★ 2026-12-10 实测踩坑：微信/QQ 的弹窗一盖上来就判「不在大麦」，
     #   用户明明停在张韶涵详情页，脚本却直接退出 -> 任务没设成功。
     #   现在改成：**先自己把大麦拉回前台**再复检（不影响用户的场次状态，
     #   大麦会回到它自己的当前页面），还是不行才报错。
-    pulled = False
+    #
+    # ★ 2026-12-11 改成**多轮重试**：
+    #   之前只有一轮「拉回大麦 -> BACK -> 搜索」，中间任何一步失败就直接报错。
+    #   实测：在**搜索页**时 BACK 会退到首页，再 BACK 就退出大麦了 ——
+    #   一轮走不完就放弃，用户明明开着大麦却报「不在大麦」。
+    #   现在每轮都重新判断当前页，选**最合适**的动作，循环到 deadline。
+    tried_nav = False
+    popped = False
     while True:
         act = _current_activity(d)
         low = act.lower()
-        # 人**在大麦里**（任意页面）-> 不算「不在大麦」，进入下一步判断
         in_damai = any(m.lower() in low for m in ACT_DAMAI)
-        # 但要真的能开抢，还得是**详情页/票价页/下单页**（首页没「立即购票」）
+        # 要真的能开抢，还得是**详情页/票价页/下单页**（首页没「立即购票」）
         if any(m.lower() in low for m in ACT_ANY):
+            # ★ 弹窗会**挡住「立即购票」按钮**（坐标对，点上去只点到弹窗）。
+            #   大麦的弹窗是独立 activity/窗口，不影响 activity 判定，
+            #   所以要在就位之后**主动关掉**。
+            if not popped:
+                popped = True
+                try:
+                    k = _dismiss_popups(d)
+                except Exception:  # noqa: BLE001
+                    k = 0
+                if k:
+                    print(f"✓ 已关掉 {k} 个大麦弹窗（否则会挡住「立即购票」）")
             break
-        if in_damai and not pulled:
-            # 在大麦里但不是详情页 -> 说明被拉到了首页，
-            #   试试「后退」回到详情页
-            print(f"… 在大麦的{_where_of(act)}，返回上一页找演出详情页…")
-            try:
-                d.shell("input keyevent KEYCODE_BACK", timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
-            pulled = True
-            time.sleep(2.0)
-            act = _current_activity(d)
-            low = act.lower()
-            if any(m.lower() in low for m in ACT_ANY):
-                print("✓ 已回到演出详情页")
-                break
-        if not pulled:
-            print(f"… 当前不在大麦（{act}），自动把大麦拉回前台…")
-            try:
-                d.shell("am start -n cn.damai/.homepage.MainActivity", timeout=15)
-            except Exception:  # noqa: BLE001
-                pass
-            pulled = True
-            time.sleep(2.5)
-            act = _current_activity(d)
-            low = act.lower()
-            if any(m.lower() in low for m in ACT_ANY):
-                print("✓ 已自动拉回大麦")
-                break
-            if any(m.lower() in low for m in ACT_DAMAI):
-                print("… 已拉回大麦首页，返回上一页找演出详情页…")
+        if time.monotonic() > deadline:
+            print(f"   现在的页面: {act}")
+            print("\n请手动把手机打开到【演出首页（详情页）】，并选好城市/站次，然后重新运行。")
+            print("（加 --wait-ready 60 可以让它等你操作）")
+            return 2
+
+        if in_damai:
+            # 在大麦里但不是详情页。
+            # ★ 搜索页要**用搜索**而不是 BACK（BACK 会退出大麦）：
+            #   实测在 SearchActivity 上 BACK -> 首页 -> BACK -> 退出大麦，
+            #   越退越远，永远回不到详情页。
+            if "search" in low:
+                print("… 在大麦的搜索页，直接搜演出名…")
+                if show and _nav_to_show(d, show):
+                    act = _current_activity(d)
+                    if any(m.lower() in act.lower() for m in ACT_ANY):
+                        print(f"✓ 已自动打开「{show}」的详情页")
+                        break
+            else:
+                # 先试后退（能回到详情页最好）
+                print(f"… 在大麦的{_where_of(act)}，返回上一页找演出详情页…")
                 try:
                     d.shell("input keyevent KEYCODE_BACK", timeout=10)
                 except Exception:  # noqa: BLE001
                     pass
                 time.sleep(2.0)
                 act = _current_activity(d)
-                low = act.lower()
-                if any(m.lower() in low for m in ACT_ANY):
+                if any(m.lower() in act.lower() for m in ACT_ANY):
                     print("✓ 已回到演出详情页")
                     break
-                # 还是回不去 -> 用大麦的搜索框自己找演出
-                if show and _nav_to_show(d, show):
+            # 还是不行 -> 用搜索框直接找这场演出
+            if show and not tried_nav:
+                tried_nav = True
+                if _nav_to_show(d, show):
                     act = _current_activity(d)
-                    low = act.lower()
-                    if any(m.lower() in low for m in ACT_ANY):
+                    if any(m.lower() in act.lower() for m in ACT_ANY):
                         print(f"✓ 已自动打开「{show}」的详情页")
                         break
-        if time.monotonic() > deadline:
-            print("✗ 当前不在大麦的演出页面")
-            print(f"   现在的页面: {act}")
-            print("\n请手动把手机打开到【演出首页（详情页）】，并选好城市/站次，然后重新运行。")
-            print("（加 --wait-ready 60 可以让它等你操作）")
-            return 2
-        print(f"… 等待人工就位（当前 {act}）")
+        else:
+            # 完全不在大麦 -> 拉回大麦
+            print(f"… 当前不在大麦（{act}），自动把大麦拉回前台…")
+            try:
+                d.shell("am start -n cn.damai/.homepage.MainActivity", timeout=15)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(2.5)
+            act = _current_activity(d)
+            if any(m.lower() in act.lower() for m in ACT_ANY):
+                print("✓ 已自动拉回大麦")
+                break
+            # 拉回后是首页 -> 直接用搜索框找
+            if show and not tried_nav:
+                tried_nav = True
+                if _nav_to_show(d, show):
+                    act = _current_activity(d)
+                    if any(m.lower() in act.lower() for m in ACT_ANY):
+                        print(f"✓ 已自动打开「{show}」的详情页")
+                        break
+        print(f"… 等待就位（当前 {act}）")
         time.sleep(2.0)
 
     # 主按钮坐标：跟机型有关，自动从页面 XML 读（读不到按分辨率换算）
@@ -531,12 +672,20 @@ def run_manual_grab(
     # ---------------- 下发设备端连点脚本 ----------------
     log_path = "/data/local/tmp/manual-grab.log"
     script_path = "/data/local/tmp/manual-grab.sh"
+    # ★ 记下**部署时所在的 activity** —— 设备端脚本在开抢前发现手机
+    #   不在大麦时，用它精确恢复回这场演出的详情页
+    #   （2026-12-11 实测：am start -n <ProjectDetailActivity> 能精确回到详情页，
+    #     而 am start 首页 只能回到首页，首页没有「立即购票」按钮）。
+    restore_activity = _resolve_restore_activity(d, _current_activity(d))
+    if restore_activity:
+        print(f"✓ 记住当前页（跑偏时自动回到这里）：{restore_activity}")
     body = build_device_script(
         tiers=tiers, bx=bx, by=by, target_dev_ms=target_dev_ms,
         log_path=log_path, taps=taps, tap_interval=tap_interval,
         sku_settle=sku_settle, ladder_gap=ladder_gap, submit=submit,
         refresh_before_confirm=refresh_before_confirm,
         target_price=_target_price_of(tiers),
+        restore_activity=restore_activity,
     )
 
     local = str(Path(__file__).resolve().parent.parent / "scripts" / "_manual_grab_device.sh")
@@ -919,6 +1068,7 @@ def build_device_script(
     submit: bool = False,
     refresh_before_confirm: bool = True,
     target_price: str = "",
+    restore_activity: str = "",
 ) -> List[str]:
     """生成设备端脚本的行。
 
@@ -956,7 +1106,6 @@ def build_device_script(
         "  D=$((T-N))",
         "  if [ $D -gt 40 ]; then sleep 0.02; fi",
         "done",
-        f'echo "$(date +%s%3N) fired" >> {log_path}',
         # ★ act() 必须**输出页面名**（stdout），不能只返回码！
         #   之前写成「返回 0/1」+ 调用处 `F=$(act)` —— F 拿到的是 "0"/"1"，
         #   case 永远匹配不到 *NcovSkuActivity*，于是每次都走 rebuy 分支
@@ -995,6 +1144,49 @@ def build_device_script(
         '  case "$(act)" in *DmOrderActivity*|*ultron.view.activity*) return 0;; esac',
         "  return 1",
         "}",
+        # ★★★ 开抢前的**自检 + 自动恢复**（2026-12-11 李健场实测踩到）：
+        #   脚本在等待期间（用户把手机放桌上、去干别的），
+        #   手机可能已经：
+        #     - 回到桌面（华为/小米 launcher）        <- 实测就是这种
+        #     - 息屏 / 锁屏
+        #     - 停在通知栏（NotificationShade）
+        #   这时候 `input tap` 全打在**无关的东西**上 —— 20 次点击全废，
+        #   而日志看起来「一切正常」（fired、tap0..tap19 都在）。
+        #   2026-12-11 Mate30 实测：开抢时手机在**华为桌面**，
+        #   大麦任务栈 visible=false -> 20 次点击全打在桌面图标上。
+        #
+        # 修：开抢瞬间先做三件事（都很快，不吃开抢窗口）：
+        #   ① 唤醒屏幕 + 解锁（KEYCODE_WAKEUP / dismiss-keyguard）
+        #   ② 收掉通知栏（cmd statusbar collapse）
+        #   ③ 检查当前 activity，**不在大麦就把大麦拉回前台**
+        "input keyevent KEYCODE_WAKEUP 2>/dev/null",
+        "wm dismiss-keyguard 2>/dev/null",
+        "cmd statusbar collapse 2>/dev/null",
+        f'echo "$(date +%s%3N) fired" >> {log_path}',
+        # ③ 自检 + 拉回大麦
+        "PRE=$(act)",
+        f'echo "$(date +%s%3N) precheck $PRE" >> {log_path}',
+        'case "$PRE" in',
+        "  *cn.damai*)",
+        "    ;;",
+        "  *)",
+        # 不在大麦 -> **精确恢复**到部署时的那个 activity。
+        #   ★ 用 `am start -n <当前activity>` 而不是 `am start 首页`：
+        #     实测（2026-12-11 Mate30）：
+        #       am start -n .../ProjectDetailActivity  -> 精确回到**这场演出**的详情页 ✓
+        #       am start --activity-clear-top ...       -> 只剩大麦首页 ✗
+        #       am start --activity-reorder-to-front 首页 -> 只剩大麦首页 ✗
+        #   大麦的详情页在同一个 Task 里，am start 会把它带到前台。
+        f'    echo "$(date +%s%3N) restore-damai" >> {log_path}',
+        f"    am start -n {restore_activity} 2>/dev/null" if restore_activity
+        else "    am start -n cn.damai/.homepage.MainActivity 2>/dev/null",
+        "    sleep 0.6",
+        # ★ 通知栏（NotificationShade）会盖住整个屏幕 —— 拉回大麦后要再收一次：
+        #   拉回前的 collapse 可能因为屏幕还没唤醒而无效。
+        "    cmd statusbar collapse 2>/dev/null",
+        "    sleep 0.2",
+        "    ;;",
+        "esac",
     ]
 
     if tiers:
